@@ -32,3 +32,9 @@ ca0e59b9b7775d8fdac850d6a985cb378bb3f087 (vendor/vst-audio-worker-sys).
 That repository declares MIT (Cargo.toml, without a separate license file); the
 changes are by cyroz1. MIT permits sublicensing, so the adapted parts are
 offered under this project's terms; this paragraph keeps their attribution.
+
+Accepting a VST3 setProcessing answer of kNotImplemented was adapted from
+Qiming Chu's patch to this crate in https://github.com/vessel-audio/limen at
+702315d908708582af4a6591f18a4cb25a9c91f4 (vendor/vst-audio-worker-sys). That
+copy keeps this crate's license files and the repository declares no other
+license; the change is by Qiming Chu, and this paragraph keeps the attribution.

@@ -365,3 +365,65 @@ fn audio_call_failure_reports_operation_and_tresult() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// The VST 3 SDK's `AudioEffect` base class answers `setProcessing` with
+/// `kNotImplemented`, and the SDK validator ignores the answer. A plugin that
+/// keeps that default must still process audio.
+#[test]
+#[ignore = "native fixtures required"]
+fn set_processing_not_implemented_keeps_processing() {
+    const MODE: &str = "set-processing-not-implemented";
+    if std::env::var(PROCESS_FAILURE).as_deref() == Ok(MODE) {
+        let worker = PathBuf::from(std::env::var_os("VST_AUDIO_WORKER").expect("worker required"));
+        let plugin = PluginDescriptor::new(
+            PathBuf::from(
+                std::env::var_os("VST_AUDIO_ADVANCED_VST3").expect("advanced VST3 required"),
+            ),
+            PluginFormat::Vst3,
+        );
+        let config = Configuration {
+            recovery: RecoveryPolicy::Manual,
+            ..Configuration::default()
+        };
+        let mut instance = Host::new(worker).spawn(&plugin, &config, None).unwrap();
+        let mut audio = instance.take_audio().unwrap();
+        let geometry = audio.geometry();
+        let input = vec![[0.25f32; 128]; geometry.input_channels as usize];
+        let inputs: Vec<_> = input.iter().map(|plane| &plane[..]).collect();
+        let mut samples = vec![[0.0f32; 128]; geometry.output_channels as usize];
+        let mut outputs: Vec<_> = samples.iter_mut().map(|plane| &mut plane[..]).collect();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut processed = 0;
+        while processed < 32 {
+            if audio.process(&inputs, &mut outputs) == AudioStatus::Processed {
+                processed += 1;
+            }
+            if let Some(HostEvent::Failed { reason }) = instance.try_next_event() {
+                panic!("worker failed after {processed} processed blocks: {reason}");
+            }
+            assert!(
+                Instant::now() < deadline,
+                "only {processed} blocks processed before the deadline"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        return;
+    }
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "set_processing_not_implemented_keeps_processing",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env(PROCESS_FAILURE, MODE)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
