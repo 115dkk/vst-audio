@@ -390,6 +390,21 @@ macro_rules! format_tests {
                         assert!((slot.read(4, 100) - 0.25 * left).abs() < 1e-6);
                     }));
                 }
+                // The window server must list the open editor first, so the
+                // check after closing cannot pass vacuously on this machine.
+                #[cfg(target_os = "macos")]
+                {
+                    let pid = started.control.pid();
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    while vst_audio_test_window::macos::on_screen_windows(pid) == 0 {
+                        assert!(
+                            Instant::now() < deadline,
+                            "the window server never listed the open editor window on screen \
+                             for worker pid {pid}"
+                        );
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                }
                 started.control.close_editor().unwrap();
                 let deadline = Instant::now() + Duration::from_secs(5);
                 loop {
@@ -411,6 +426,25 @@ macro_rules! format_tests {
                         break;
                     }
                     std::thread::sleep(Duration::from_millis(5));
+                }
+                // AppKit in the worker can report the window hidden while it is
+                // still drawn; only the window server's own list shows that.
+                #[cfg(target_os = "macos")]
+                {
+                    let pid = started.control.pid();
+                    let deadline = Instant::now() + Duration::from_secs(3);
+                    loop {
+                        let count = vst_audio_test_window::macos::on_screen_windows(pid);
+                        if count == 0 {
+                            break;
+                        }
+                        assert!(
+                            Instant::now() < deadline,
+                            "the closed editor window is still on screen in the window server: \
+                             {count} layer-0 window(s) for worker pid {pid}"
+                        );
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
                 }
             }
             #[test]

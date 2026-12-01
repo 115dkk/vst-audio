@@ -880,6 +880,10 @@ impl Vst2Plugin {
                 self.closed = true;
             }
         }
+        #[cfg(target_os = "macos")]
+        if self.editor.is_none() {
+            crate::editor::pump_app();
+        }
     }
     pub fn take_events(&mut self) -> PluginEvents {
         if self.shared.callback.io_pending.load(Ordering::Acquire) {

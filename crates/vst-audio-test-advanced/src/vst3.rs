@@ -33,7 +33,9 @@ struct Matrix {
     active: AtomicBool,
     kind: u8,
     bus_count_change: Option<(i32, i32)>,
-    // Default-off: which audio call reports kResultFalse ("process" or "set-processing").
+    // Default-off: which audio call reports kResultFalse ("process" or "set-processing"),
+    // or "set-processing-not-implemented", which answers setProcessing with
+    // kNotImplemented like the SDK's AudioEffect base class.
     process_failure: Option<String>,
     arrangements_set: AtomicBool,
     gate: AtomicU64,
@@ -253,10 +255,11 @@ impl IAudioProcessorTrait for Matrix {
         }
     }
     unsafe fn setProcessing(&self, state: TBool) -> tresult {
-        if state != 0 && self.process_failure.as_deref() == Some("set-processing") {
-            return kResultFalse;
+        match self.process_failure.as_deref() {
+            Some("set-processing") if state != 0 => kResultFalse,
+            Some("set-processing-not-implemented") => kNotImplemented,
+            _ => kResultOk,
         }
-        kResultOk
     }
     unsafe fn process(&self, data: *mut ProcessData) -> tresult {
         if self.process_failure.as_deref() == Some("process") {

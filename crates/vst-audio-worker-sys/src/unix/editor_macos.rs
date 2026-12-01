@@ -48,6 +48,35 @@ pub fn initialize() -> io::Result<Activity> {
     })
 }
 
+/// Runs one non-blocking pass of the worker's AppKit event loop: dispatches the
+/// queued events and lets the run loop send pending window changes to the
+/// window server. Plugins call it from `idle` while no editor is open too: a
+/// window closed outside such a pass (an editor dropped on the host's close
+/// request) is otherwise hidden only inside AppKit, and the window server keeps
+/// drawing it with nothing answering it.
+pub fn pump_app() {
+    autoreleasepool(|_| {
+        let mtm = MainThreadMarker::new().expect("worker idles on the main thread");
+        let app = NSApplication::sharedApplication(mtm);
+        let until = NSDate::distantPast();
+        // SAFETY: immutable framework global, initialized by AppKit.
+        let mode = unsafe { NSDefaultRunLoopMode };
+        // Bound each dispatch batch so IPC and parent-liveness checks progress.
+        for _ in 0..128 {
+            let Some(event) = app.nextEventMatchingMask_untilDate_inMode_dequeue(
+                NSEventMask::Any,
+                Some(&until),
+                mode,
+                true,
+            ) else {
+                break;
+            };
+            app.sendEvent(&event);
+        }
+        app.updateWindows();
+    })
+}
+
 #[derive(Debug)]
 pub struct EditorWindow {
     window: Retained<NSWindow>,
@@ -109,27 +138,8 @@ impl EditorWindow {
         Retained::as_ptr(&self.view) as usize
     }
     pub fn pump(&self) -> bool {
-        autoreleasepool(|_| {
-            let mtm = MainThreadMarker::new().expect("editor remains on main thread");
-            let app = NSApplication::sharedApplication(mtm);
-            let until = NSDate::distantPast();
-            // SAFETY: immutable framework global, initialized by AppKit.
-            let mode = unsafe { NSDefaultRunLoopMode };
-            // Bound each dispatch batch so IPC and parent-liveness checks progress.
-            for _ in 0..128 {
-                let Some(event) = app.nextEventMatchingMask_untilDate_inMode_dequeue(
-                    NSEventMask::Any,
-                    Some(&until),
-                    mode,
-                    true,
-                ) else {
-                    break;
-                };
-                app.sendEvent(&event);
-            }
-            app.updateWindows();
-            self.closed.get() || (!self.hidden.get() && !self.window.isVisible())
-        })
+        pump_app();
+        self.closed.get() || (!self.hidden.get() && !self.window.isVisible())
     }
     pub fn show(&self, visible: bool) -> io::Result<()> {
         self.hidden.set(!visible);

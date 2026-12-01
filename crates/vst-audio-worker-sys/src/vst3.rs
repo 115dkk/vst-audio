@@ -1717,6 +1717,10 @@ impl Vst3Plugin {
             self.editor = None;
             self.closed_editor = true;
         }
+        #[cfg(target_os = "macos")]
+        if self.editor.is_none() {
+            crate::editor::pump_app();
+        }
         #[cfg(windows)]
         if let Some(editor) = self.editor.as_mut()
             && let Some(change) = editor.window.take_dpi_change()
@@ -2005,7 +2009,10 @@ impl Vst3Processor {
             if !self.processing {
                 // SAFETY: sole audio handle, active configured component, entering processing.
                 let status = unsafe { self.shared.processor.setProcessing(1) };
-                if status != kResultOk {
+                // The SDK's AudioEffect base class answers kNotImplemented and its
+                // validator ignores the answer, so like the optional state calls
+                // above, only another answer is the plugin's refusal.
+                if status != kResultOk && status != kNotImplemented {
                     plugin_failed = Some(AudioFailure::SetProcessing(status));
                     return false;
                 }

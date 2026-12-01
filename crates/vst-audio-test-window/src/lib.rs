@@ -12,6 +12,9 @@ pub use windows::Parent;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 pub mod desktop;
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub mod macos;
 
 #[cfg(any(windows, target_os = "linux"))]
 impl Parent {
