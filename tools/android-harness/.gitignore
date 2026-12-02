@@ -1,0 +1,9 @@
+.gradle/
+.kotlin/
+**/build/
+local.properties
+staged.properties
+.stage-*/
+__pycache__/
+app/src/main/jniLibs/
+app/src/main/assets/
