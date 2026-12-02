@@ -106,6 +106,8 @@ impl Pipe {
 /// missing from `values` fails with `E_INVALIDARG` before any process exists.
 pub fn spawn_handles(
     exe: &Path,
+    prefix_args: &[OsString],
+    environment: &[(OsString, Option<OsString>)],
     args: &[OsString],
     values: &[u64],
     _parent: OwnedHandle,
@@ -141,7 +143,14 @@ pub fn spawn_handles(
         handles.mappings.push((original, child));
     }
     let rewritten = handles.arguments(args)?;
-    launch.args(rewritten);
+    launch.args(prefix_args.iter().cloned().chain(rewritten));
+    for (key, value) in environment {
+        if let Some(value) = value {
+            launch.env(key, value);
+        } else {
+            launch.env_remove(key);
+        }
+    }
     if let Some(temporary) = sandbox.temporary() {
         for name in ["TMPDIR", "TMP", "TEMP"] {
             launch.env(name, temporary);
@@ -523,6 +532,8 @@ mod tests {
         ]);
         let child = spawn_handles(
             &exe,
+            &[],
+            &[],
             &args,
             &values,
             parent.try_clone().unwrap(),
@@ -636,6 +647,8 @@ mod tests {
         let exe = std::env::current_exe().unwrap();
         let child = spawn_handles(
             &exe,
+            &[],
+            &[],
             &["--list".into()],
             &[],
             parent_handle().unwrap(),
@@ -663,6 +676,8 @@ mod tests {
         let mut gate = Pipe::create(false).unwrap();
         let mut child = spawn_handles(
             &exe,
+            &[],
+            &[],
             &[
                 "--exact".into(),
                 "runtime::tests::reaper_wait_child".into(),

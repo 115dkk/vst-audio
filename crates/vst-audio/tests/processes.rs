@@ -6,7 +6,10 @@ use std::{
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
-use vst_audio::{Configuration, Host, PluginDescriptor, PluginFormat, RecoveryPolicy};
+use vst_audio::{
+    Architecture, Configuration, Host, PluginDescriptor, PluginFormat, PluginRuntime,
+    RecoveryPolicy, Status, WorkerCommand,
+};
 
 const TEST: &str = "drop_removes_helper_after_worker_leader_exits";
 
@@ -207,11 +210,13 @@ fn plugin_helper_inherits_no_worker_descriptors() {
             "fixture did not publish worker/helper PIDs"
         );
         let (_, helper) = pids(path).unwrap();
-        // The helper's stdio is null; anything else came from the worker.
-        assert_eq!(
-            open_descriptors(helper),
-            [0, 1, 2],
-            "helper inherited worker descriptors"
+        // The helper's stdio is null. Android's dynamic loader briefly holds
+        // library descriptors after spawn; worker IPC descriptors would remain.
+        assert!(
+            wait_until(Duration::from_secs(3), || open_descriptors(helper)
+                == [0, 1, 2]),
+            "helper retained descriptors: {:?}",
+            open_descriptors(helper)
         );
         drop(instance);
         return;
@@ -237,4 +242,45 @@ fn plugin_helper_inherits_no_worker_descriptors() {
         }
     }
     assert!(status.success(), "inheritance regression subprocess failed");
+}
+
+#[test]
+#[ignore = "native fixtures required"]
+fn registered_launcher_passes_prefix_and_environment_and_reports_worker_death() {
+    #[cfg(target_os = "android")]
+    let shell = "/system/bin/sh";
+    #[cfg(not(target_os = "android"))]
+    let shell = "/bin/sh";
+    let worker = PathBuf::from(std::env::var_os("VST_AUDIO_WORKER").expect("worker required"));
+    let plugin = PathBuf::from(std::env::var_os("VST_AUDIO_TEST_VST2").expect("fixture required"));
+    let script = "test \"$VST_AUDIO_LAUNCH_CHECK\" = present || exit 91; \
+                  test \"$1\" = ignored-prefix || exit 92; shift; exec \"$@\"";
+    let command = WorkerCommand::new(shell)
+        .prefix_arg("-c")
+        .prefix_arg(script)
+        .prefix_arg("runtime-launcher")
+        .prefix_arg("ignored-prefix")
+        .prefix_arg(worker.as_os_str().to_owned())
+        .env("VST_AUDIO_LAUNCH_CHECK", "present");
+    let instance = Host::new(worker)
+        .with_runtime_worker(PluginRuntime::Native, Architecture::host(), command)
+        .spawn(
+            &PluginDescriptor::new(plugin, PluginFormat::Vst2),
+            &Configuration::default(),
+            None,
+        )
+        .expect("launcher must exec the worker with its environment");
+    let controller = instance.controller();
+    let pid = controller.worker_pid();
+    kill(pid);
+    assert!(
+        wait_until(Duration::from_secs(5), || controller.status()
+            == Status::Failed),
+        "supervisor did not detect launched worker {pid} death"
+    );
+    drop(instance);
+    assert!(
+        wait_until(Duration::from_secs(5), || !exists(pid)),
+        "launched worker {pid} was not reaped"
+    );
 }

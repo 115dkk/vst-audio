@@ -9,14 +9,15 @@ use vst_audio::{
     SampleFormat, Status,
 };
 
+#[path = "support/runtime_worker.rs"]
+mod runtime_worker;
+
 const FRAMES: usize = 128;
 const SOURCE_BLOCKS: usize = 64;
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn host() -> Host {
-    Host::new(PathBuf::from(
-        std::env::var_os("VST_AUDIO_WORKER").expect("worker required"),
-    ))
+    runtime_worker::host()
 }
 
 fn fixture() -> PluginDescriptor {
@@ -175,6 +176,25 @@ fn complete_render_is_aligned_exact_and_reusable() {
             assert_eq!(output, expected, "format={format:?}");
         }
     }
+}
+
+#[test]
+#[ignore = "runtime tier measuring fixture required"]
+fn runtime_tier_realtime_factor_10_seconds() {
+    const RENDER_FRAMES: usize = 480_000;
+    let input = matrix_signal(RENDER_FRAMES);
+    let mut output = vec![0.0; 6 * RENDER_FRAMES];
+    let mut instance = host()
+        .spawn(&matrix_fixture(PluginFormat::Vst2), &configuration(), None)
+        .unwrap();
+    let mut blocks = instance.take_blocks().unwrap();
+    let started = Instant::now();
+    blocks
+        .render(&input, RENDER_FRAMES, 0, &mut output, CALL_TIMEOUT)
+        .unwrap();
+    let seconds = started.elapsed().as_secs_f64();
+    assert_eq!(output, matrix_expected(&input, RENDER_FRAMES, 0));
+    println!("RUNTIME_TIER_PROCESS_SECONDS {seconds:.9}");
 }
 
 #[test]

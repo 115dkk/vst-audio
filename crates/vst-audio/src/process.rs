@@ -1,5 +1,8 @@
 //! Application-side process proxy. Never calls a plugin ABI.
-use crate::watch::{ControlWatch, elapsed_ms};
+use crate::{
+    WorkerCommand,
+    watch::{ControlWatch, elapsed_ms},
+};
 use std::{
     ffi::OsString,
     io::{Read, Write},
@@ -751,6 +754,24 @@ impl PluginProcess {
         options: &ProcessingOptions,
         state: Option<&[u8]>,
     ) -> Result<Started, StartError> {
+        Self::start_configured_command(
+            &WorkerCommand::from(exe),
+            plugin,
+            format,
+            class,
+            options,
+            state,
+        )
+    }
+
+    pub(crate) fn start_configured_command(
+        command: &WorkerCommand,
+        plugin: &Path,
+        format: PluginFormat,
+        class: Option<[u8; 16]>,
+        options: &ProcessingOptions,
+        state: Option<&[u8]>,
+    ) -> Result<Started, StartError> {
         // Refuse a state SetState could never carry before starting a worker for it
         // (audit #11 TD-69), as set_state and RestoreState already do.
         if state.is_some_and(|state| state.len() > vst_audio_protocol::MAX_STATE_BODY_BYTES) {
@@ -784,7 +805,7 @@ impl PluginProcess {
                 .ok_or_else(|| StartError::new(StartErrorKind::InvalidInput, "invalid rate"))?,
         };
         let (process, transport, region, work, done, ready) = spawn(
-            exe,
+            command,
             plugin,
             maximum,
             options.cancel.clone(),
@@ -951,10 +972,25 @@ impl PluginProcess {
         path: &Path,
         format: PluginFormat,
     ) -> Result<Vec<ClassInfo>, StartError> {
-        Self::scan_sandboxed(exe, path, format, None)
+        Self::scan_command(&WorkerCommand::from(exe), path, format)
+    }
+    pub(crate) fn scan_command(
+        command: &WorkerCommand,
+        path: &Path,
+        format: PluginFormat,
+    ) -> Result<Vec<ClassInfo>, StartError> {
+        Self::scan_sandboxed_command(command, path, format, None)
     }
     pub fn scan_sandboxed(
         exe: &Path,
+        path: &Path,
+        format: PluginFormat,
+        policy: Option<&crate::SandboxPolicy>,
+    ) -> Result<Vec<ClassInfo>, StartError> {
+        Self::scan_sandboxed_command(&WorkerCommand::from(exe), path, format, policy)
+    }
+    pub(crate) fn scan_sandboxed_command(
+        command: &WorkerCommand,
         path: &Path,
         format: PluginFormat,
         policy: Option<&crate::SandboxPolicy>,
@@ -980,8 +1016,14 @@ impl PluginProcess {
             sample_rate: 48000,
             latency_bound_frames: 96000,
         };
-        let (process, transport, ..) =
-            spawn(exe, path, geometry, None, policy, crate::LinuxEditor::Auto)?;
+        let (process, transport, ..) = spawn(
+            command,
+            path,
+            geometry,
+            None,
+            policy,
+            crate::LinuxEditor::Auto,
+        )?;
         sandbox_report(&transport, policy)?;
         if transport.response(0, Duration::from_secs(5))?.message != Message::hello() {
             return Err(StartError::new(StartErrorKind::Protocol, "expected Hello"));
@@ -1043,7 +1085,7 @@ fn sandbox_report(
         .transpose()
 }
 fn spawn(
-    exe: &Path,
+    command: &WorkerCommand,
     plugin: &Path,
     geometry: Geometry,
     cancel: Option<Arc<AtomicBool>>,
@@ -1119,9 +1161,16 @@ fn spawn(
     args.push(linux_editor.argument().into());
     sandbox.arguments(&mut args);
     let process = Arc::new(
-        runtime::spawn_handles(exe, &args, &values, parent, sandbox).map_err(|error| {
-            StartError::new(StartErrorKind::Io, format!("spawn worker: {error}"))
-        })?,
+        runtime::spawn_handles(
+            command.program(),
+            command.prefix(),
+            command.environment(),
+            &args,
+            &values,
+            parent,
+            sandbox,
+        )
+        .map_err(|error| StartError::new(StartErrorKind::Io, format!("spawn worker: {error}")))?,
     );
     drop(input.child);
     drop(output.child);
@@ -1190,6 +1239,8 @@ mod tests {
         let process = Arc::new(
             runtime::spawn_handles(
                 Path::new("/bin/sh"),
+                &[],
+                &[],
                 &["-c".into(), "exec sleep 60".into()],
                 &[],
                 parent,

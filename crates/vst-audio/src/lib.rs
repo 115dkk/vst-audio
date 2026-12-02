@@ -14,7 +14,10 @@ pub use vst_audio_transport_sys::sandbox::{SandboxPolicy, SandboxReport};
 pub use vst_audio_transport_sys::{Event, SharedEvent, SharedRegion};
 
 mod architecture;
-pub use architecture::{Architecture, plugin_architectures};
+pub use architecture::{Architecture, PluginRuntime, plugin_architectures, plugin_runtime};
+
+mod worker_command;
+pub use worker_command::WorkerCommand;
 
 mod api;
 pub use api::{

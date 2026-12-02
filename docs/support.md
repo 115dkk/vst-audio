@@ -11,10 +11,13 @@ signals and best-effort `SCHED_FIFO`. Refused realtime scheduling is reported
 once and processing continues at normal priority. Android VST2 plugins are
 single `.so` files. VST3 lookup tries
 `Contents/<aarch>-android/<name>.so` and then the VST SDK-compatible
-`Contents/<aarch>-linux/<name>.so`. ELF `PT_INTERP` and `DT_NEEDED` inspection
-rejects `ld-linux-*` and `libc.so.6` with an error that identifies the future
-Linux worker tier; a `-linux` directory containing a bionic binary is accepted.
-Android plugin editors are explicitly unsupported. Requesting the optional
+`Contents/<aarch>-linux/<name>.so`. Bounded ELF `PT_INTERP` and `DT_NEEDED`
+inspection classifies `ld-linux-*` and `libc.so.6` as glibc Linux plugins; a
+`-linux` directory containing a bionic binary remains native. Applications can
+register a runtime-and-architecture worker command with prefix arguments and
+child-only environment changes. Without a matching command, a glibc plugin is
+rejected with an error that says no glibc Linux worker is configured. Android
+plugin editors are explicitly unsupported. Requesting the optional
 worker sandbox fails closed because the desktop Linux Landlock/seccomp policy is
 not installed inside Android's application sandbox.
 
@@ -30,8 +33,10 @@ reported `0x4000` alignment for every `LOAD` segment in the worker, fixtures,
 C ABI library and test executables. Android x86_64 bundle lookup is implemented
 but has not been run natively.
 
-**Planned, not implemented:** bundled-glibc Linux plugin workers and Windows
-plugin workers are later tiers. Android editor hosting and an additional
+**Planned, not implemented:** bundled-glibc Linux worker payloads/loaders and
+Windows worker payloads/emulation are later tiers. The runtime-aware command
+registration and measuring harness are implemented, but do not make either
+foreign tier executable by themselves. Android editor hosting and an additional
 vst-audio sandbox mechanism are not planned for tier 1.
 
 | Area | Implementation and required evidence |

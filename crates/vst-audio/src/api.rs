@@ -1,8 +1,8 @@
 //! GUI- and executor-independent application API.
 use crate::audio::{AudioEndpoint, PreparedAudio};
 use crate::{
-    Architecture, BlockEndpoint, PluginFormat, PluginProcess, StartError, StartErrorKind, Started,
-    plugin_architectures,
+    Architecture, BlockEndpoint, PluginFormat, PluginProcess, PluginRuntime, StartError,
+    StartErrorKind, Started, WorkerCommand, plugin_architectures, plugin_runtime,
 };
 use std::{
     cell::Cell,
@@ -76,7 +76,7 @@ pub enum RecoveryPolicy {
 }
 #[derive(Clone, Debug)]
 pub(crate) struct Launch {
-    pub worker: PathBuf,
+    pub worker: WorkerCommand,
     pub plugin: PluginDescriptor,
     pub configuration: Configuration,
 }
@@ -86,7 +86,7 @@ impl Launch {
         state: Option<&[u8]>,
         cancel: Arc<AtomicBool>,
     ) -> Result<Started, StartError> {
-        PluginProcess::start_configured(
+        PluginProcess::start_configured_command(
             &self.worker,
             &self.plugin.path,
             self.plugin.format,
@@ -171,65 +171,114 @@ impl PluginDescriptor {
 
 #[derive(Clone, Debug)]
 pub struct Host {
-    worker: PathBuf,
-    workers: Vec<(Architecture, PathBuf)>,
+    worker: WorkerCommand,
+    workers: Vec<(PluginRuntime, Architecture, WorkerCommand)>,
 }
 impl Host {
     pub fn new(worker: impl Into<PathBuf>) -> Self {
         Self {
-            worker: worker.into(),
+            worker: WorkerCommand::new(worker),
             workers: Vec::new(),
         }
     }
-    /// A worker that runs plugins built for `architecture`; `new`'s worker is
-    /// the host's own. Registering an architecture again replaces its worker.
-    pub fn with_worker(mut self, architecture: Architecture, worker: impl Into<PathBuf>) -> Self {
-        if architecture == Architecture::host() {
-            self.worker = worker.into();
+    /// A native-runtime worker that runs plugins built for `architecture`;
+    /// `new`'s worker is the host's own. Registering an architecture again
+    /// replaces its worker.
+    pub fn with_worker(self, architecture: Architecture, worker: impl Into<PathBuf>) -> Self {
+        self.with_runtime_worker(PluginRuntime::Native, architecture, worker.into())
+    }
+    /// A worker for plugins that need `runtime` on `architecture`. Registering
+    /// the same pair again replaces it. `Native` on the host architecture
+    /// replaces `new`'s worker (the same behavior as [`Self::with_worker`]).
+    pub fn with_runtime_worker(
+        mut self,
+        runtime: PluginRuntime,
+        architecture: Architecture,
+        worker: impl Into<WorkerCommand>,
+    ) -> Self {
+        let worker = worker.into();
+        if runtime == PluginRuntime::Native && architecture == Architecture::host() {
+            self.worker = worker;
         } else if let Some(entry) = self
             .workers
             .iter_mut()
-            .find(|entry| entry.0 == architecture)
+            .find(|entry| entry.0 == runtime && entry.1 == architecture)
         {
-            entry.1 = worker.into();
+            entry.2 = worker;
         } else {
-            self.workers.push((architecture, worker.into()));
+            self.workers.push((runtime, architecture, worker));
         }
         self
     }
-    /// Select the native worker when possible (also when the binary header
-    /// cannot be read), otherwise the first registered compatible worker.
-    /// This inspects files on the control thread, never on an audio callback.
-    pub fn worker_for(&self, plugin: &PluginDescriptor) -> Result<PathBuf, StartError> {
-        let Ok(architectures) = plugin_architectures(&plugin.path, plugin.format) else {
-            return Ok(self.worker.clone());
-        };
-        if architectures.contains(&Architecture::host()) {
-            return Ok(self.worker.clone());
+    /// Selects the complete command used to launch the plugin's worker.
+    /// Binary inspection runs on the control thread, never on an audio callback.
+    pub fn worker_command_for(
+        &self,
+        plugin: &PluginDescriptor,
+    ) -> Result<WorkerCommand, StartError> {
+        let runtime = plugin_runtime(&plugin.path, plugin.format).unwrap_or(PluginRuntime::Native);
+        let architectures = plugin_architectures(&plugin.path, plugin.format);
+        if runtime == PluginRuntime::Native {
+            let Ok(architectures) = architectures else {
+                return Ok(self.worker.clone());
+            };
+            if architectures.contains(&Architecture::host()) {
+                return Ok(self.worker.clone());
+            }
+            if let Some((_, _, worker)) =
+                self.workers.iter().find(|(registered, architecture, _)| {
+                    *registered == PluginRuntime::Native
+                        && architectures.contains(architecture)
+                        && architecture.runs_on_host()
+                })
+            {
+                return Ok(worker.clone());
+            }
+            return Err(StartError::new(
+                StartErrorKind::Start,
+                format!(
+                    "plugin is built for {}; no worker for those architectures is configured",
+                    architectures
+                        .iter()
+                        .map(|architecture| architecture.name())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            ));
         }
-        if let Some((_, worker)) = self.workers.iter().find(|(architecture, _)| {
-            architectures.contains(architecture) && architecture.runs_on_host()
-        }) {
+        if let Ok(architectures) = architectures
+            && let Some((_, _, worker)) =
+                self.workers.iter().find(|(registered, architecture, _)| {
+                    *registered == runtime && architectures.contains(architecture)
+                })
+        {
             return Ok(worker.clone());
         }
+        let name = match runtime {
+            PluginRuntime::LinuxGlibc => "glibc Linux",
+            PluginRuntime::Windows => "Windows",
+            PluginRuntime::Native => unreachable!(),
+        };
         Err(StartError::new(
             StartErrorKind::Start,
-            format!(
-                "plugin is built for {}; no worker for those architectures is configured",
-                architectures
-                    .iter()
-                    .map(|architecture| architecture.name())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
+            format!("plugin needs a {name} worker; none is configured"),
         ))
     }
+    /// Returns the program of [`Self::worker_command_for`] for compatibility.
+    pub fn worker_for(&self, plugin: &PluginDescriptor) -> Result<PathBuf, StartError> {
+        self.worker_command_for(plugin)
+            .map(|worker| worker.program().to_owned())
+    }
     pub fn worker_path(&self) -> &Path {
-        &self.worker
+        self.worker.program()
     }
     /// Blocking control-thread operation. The scan itself runs out of process.
     pub fn scan(&self, plugin: &PluginDescriptor) -> Result<Vec<crate::ClassInfo>, StartError> {
-        PluginProcess::scan(&self.worker_for(plugin)?, &plugin.path, plugin.format)
+        PluginProcess::scan_command(
+            &self.worker_command_for(plugin)?,
+            &plugin.path,
+            plugin.format,
+        )
     }
     /// Scan under the same opt-in restrictions as a processing worker.
     pub fn scan_sandboxed(
@@ -237,8 +286,8 @@ impl Host {
         plugin: &PluginDescriptor,
         policy: &crate::SandboxPolicy,
     ) -> Result<Vec<crate::ClassInfo>, StartError> {
-        PluginProcess::scan_sandboxed(
-            &self.worker_for(plugin)?,
+        PluginProcess::scan_sandboxed_command(
+            &self.worker_command_for(plugin)?,
             &plugin.path,
             plugin.format,
             Some(policy),
@@ -269,7 +318,7 @@ impl Host {
         }
         let (max_callback_frames, depth, _) = config.callback_geometry()?;
         let launch = Launch {
-            worker: self.worker_for(plugin)?,
+            worker: self.worker_command_for(plugin)?,
             plugin: plugin.clone(),
             configuration: config.clone(),
         };

@@ -253,14 +253,16 @@ fn selected_descriptors(values: &[u64]) -> Vec<libc::c_int> {
 #[cfg(target_os = "macos")]
 fn spawn_handles_macos(
     exe: &Path,
+    prefix_args: &[OsString],
+    environment: &[(OsString, Option<OsString>)],
     args: &[OsString],
     values: &[u64],
     parent: ParentHandle,
     sandbox: crate::sandbox::SandboxLaunch,
 ) -> io::Result<ChildProcess> {
-    let mut argv_strings = Vec::with_capacity(args.len() + 1);
+    let mut argv_strings = Vec::with_capacity(prefix_args.len() + args.len() + 1);
     argv_strings.push(cstring(exe.as_os_str().as_bytes(), "executable path")?);
-    for arg in args {
+    for arg in prefix_args.iter().chain(args) {
         argv_strings.push(cstring(arg.as_bytes(), "argument")?);
     }
     let mut argv = argv_strings
@@ -269,16 +271,23 @@ fn spawn_handles_macos(
         .collect::<Vec<_>>();
     argv.push(ptr::null_mut());
 
+    let mut child_environment = std::env::vars_os().collect::<Vec<_>>();
+    for (key, value) in environment {
+        child_environment.retain(|(existing, _)| existing != key);
+        if let Some(value) = value {
+            child_environment.push((key.clone(), value.clone()));
+        }
+    }
+    if let Some(temporary) = sandbox.temporary() {
+        child_environment
+            .retain(|(key, _)| !["TMPDIR", "TMP", "TEMP"].iter().any(|name| key == name));
+        child_environment.extend(
+            ["TMPDIR", "TMP", "TEMP"]
+                .map(|key| (OsString::from(key), temporary.as_os_str().to_owned())),
+        );
+    }
     let mut environment_strings = Vec::new();
-    let temporary = sandbox.temporary();
-    for (key, value) in std::env::vars_os()
-        .filter(|(key, _)| {
-            temporary.is_none() || !["TMPDIR", "TMP", "TEMP"].iter().any(|name| key == name)
-        })
-        .chain(temporary.into_iter().flat_map(|path| {
-            ["TMPDIR", "TMP", "TEMP"].map(|key| (OsString::from(key), path.as_os_str().to_owned()))
-        }))
-    {
+    for (key, value) in child_environment {
         let mut entry = key.as_bytes().to_vec();
         entry.push(b'=');
         entry.extend_from_slice(value.as_bytes());
@@ -522,6 +531,8 @@ pub struct ChildProcess {
 
 pub fn spawn_handles(
     exe: &Path,
+    prefix_args: &[OsString],
+    environment: &[(OsString, Option<OsString>)],
     args: &[OsString],
     values: &[u64],
     parent: ParentHandle,
@@ -529,12 +540,14 @@ pub fn spawn_handles(
 ) -> io::Result<ChildProcess> {
     #[cfg(target_os = "macos")]
     {
-        spawn_handles_macos(exe, args, values, parent, sandbox)
+        spawn_handles_macos(exe, prefix_args, environment, args, values, parent, sandbox)
     }
     #[cfg(not(target_os = "macos"))]
     {
         spawn_handles_unix(
             exe,
+            prefix_args,
+            environment,
             args,
             values,
             parent,
@@ -546,8 +559,11 @@ pub fn spawn_handles(
 }
 
 #[cfg(not(target_os = "macos"))]
+#[allow(clippy::too_many_arguments)]
 fn spawn_handles_unix(
     exe: &Path,
+    prefix_args: &[OsString],
+    environment: &[(OsString, Option<OsString>)],
     args: &[OsString],
     values: &[u64],
     parent: ParentHandle,
@@ -563,6 +579,14 @@ fn spawn_handles_unix(
         }
     }
     let mut command = Command::new(exe);
+    command.args(prefix_args);
+    for (key, value) in environment {
+        if let Some(value) = value {
+            command.env(key, value);
+        } else {
+            command.env_remove(key);
+        }
+    }
     // A compositor-provided socket descriptor is not among the selected
     // descriptors, so its number must not reach the worker as WAYLAND_SOCKET:
     // libwayland would otherwise claim whichever descriptor has that number.
@@ -1710,6 +1734,8 @@ mod tests {
         let args: Vec<OsString> = ["-c", script].map(OsString::from).into();
         let child = spawn_handles(
             Path::new("/bin/sh"),
+            &[],
+            &[],
             &args,
             values,
             parent_handle().unwrap(),
@@ -1718,6 +1744,37 @@ mod tests {
         .unwrap();
         assert!(child.wait(Duration::from_secs(10)), "shell did not exit");
         child.exit_code().unwrap().unwrap()
+    }
+
+    #[test]
+    fn prefix_arguments_and_environment_reach_the_supervised_process() {
+        let sandbox = crate::sandbox::SandboxLaunch::new(None, Path::new("/bin/sh")).unwrap();
+        let prefix = [
+            OsString::from("-c"),
+            OsString::from(
+                "test \"$VST_AUDIO_LAUNCH_CHECK\" = present && test \"$1\" = worker-arg && test -z \"${HOME+x}\" && exit 23",
+            ),
+            OsString::from("launcher"),
+        ];
+        let environment = [
+            (
+                OsString::from("VST_AUDIO_LAUNCH_CHECK"),
+                Some(OsString::from("present")),
+            ),
+            (OsString::from("HOME"), None),
+        ];
+        let child = spawn_handles(
+            Path::new("/bin/sh"),
+            &prefix,
+            &environment,
+            &[OsString::from("worker-arg")],
+            &[],
+            parent_handle().unwrap(),
+            sandbox,
+        )
+        .unwrap();
+        assert!(child.wait(Duration::from_secs(10)), "launcher did not exit");
+        assert_eq!(child.exit_code().unwrap(), Some(23));
     }
 
     #[test]
@@ -1730,6 +1787,8 @@ mod tests {
         let temporary = sandbox.temporary().unwrap().to_owned();
         let mut child = spawn_handles(
             Path::new("/bin/sleep"),
+            &[],
+            &[],
             &[OsString::from("1")],
             &[],
             parent_handle().unwrap(),
@@ -1804,6 +1863,8 @@ mod tests {
         let args = [OsString::from("-c"), OsString::from("exit 0")];
         let child = spawn_handles(
             Path::new("/bin/sh"),
+            &[],
+            &[],
             &args,
             &[],
             parent_handle().unwrap(),
@@ -1895,6 +1956,8 @@ mod tests {
             let sandbox = crate::sandbox::SandboxLaunch::new(None, Path::new("/bin/sh")).unwrap();
             let child = spawn_handles_unix(
                 Path::new("/bin/sh"),
+                &[],
+                &[],
                 &[OsString::from("-c"), OsString::from(script)],
                 &[selected.child_value() as u64],
                 parent_handle().unwrap(),

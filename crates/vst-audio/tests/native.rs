@@ -4,7 +4,12 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
-use vst_audio::{ControlEvent, PluginFormat, PluginProcess, Started};
+use vst_audio::{
+    Configuration, ControlEvent, PluginDescriptor, PluginFormat, PluginProcess, Started,
+};
+
+#[path = "support/runtime_worker.rs"]
+mod runtime_worker;
 use vst_audio_protocol::{Action, HostWatch, Message, Received, StateHistory};
 use vst_audio_ring::{Publish, SlotReader, SlotWriter, Wait, sequence_at_least};
 
@@ -147,13 +152,49 @@ macro_rules! format_tests {
             #[test]
             #[ignore = "needs vst-audio-worker and the test plugin; run by the plughost CI job"]
             fn start_and_process_matrix_with_latency() {
-                let started = start(0);
-                assert_eq!(started.latency_frames, 64);
-                assert_eq!(started.output_wave_bits, [1, 2, 4, 8, 16, 32]);
-                for sequence in 1..=3 {
-                    publish(&started, sequence);
-                    complete(&started, sequence);
-                    verify_output(&started, sequence, 1);
+                const FRAMES: usize = 3 * 480;
+                let (_, plugin) = paths();
+                let descriptor = PluginDescriptor::new(plugin, $format);
+                let configuration = Configuration {
+                    quantum: 480,
+                    offline: true,
+                    ..Configuration::default()
+                };
+                let mut instance = runtime_worker::host()
+                    .spawn(&descriptor, &configuration, None)
+                    .expect("start test plugin");
+                let mut blocks = instance.take_blocks().unwrap();
+                assert_eq!(blocks.plugin_latency_frames(), 64);
+                let mut input = vec![0.0; 2 * FRAMES];
+                for frame in 0..FRAMES {
+                    input[frame] = (frame as f32 * 0.17).sin() * 0.25;
+                    input[FRAMES + frame] = (frame as f32 * 0.23).cos() * 0.25;
+                }
+                let mut output = vec![0.0; 6 * FRAMES];
+                blocks
+                    .render(
+                        &input,
+                        FRAMES,
+                        0,
+                        &mut output,
+                        Duration::from_secs(5),
+                    )
+                    .unwrap();
+                for frame in 0..FRAMES {
+                    let left = input[frame];
+                    let right = input[FRAMES + frame];
+                    let expected = [
+                        left,
+                        right,
+                        0.5 * (left + right),
+                        0.5 * (left + right),
+                        0.5 * left,
+                        0.5 * right,
+                    ];
+                    for (channel, expected) in expected.into_iter().enumerate() {
+                        let actual = output[channel * FRAMES + frame];
+                        assert!((actual - expected).abs() < 1e-6);
+                    }
                 }
             }
 

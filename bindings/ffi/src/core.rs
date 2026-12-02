@@ -5,9 +5,9 @@ use std::{
     time::{Duration, Instant},
 };
 use vst_audio::{
-    BlockEndpoint, ClassInfo, Command, Configuration, Host, HostEvent, Instance, Parameter,
-    PluginDescriptor, PluginFormat, RenderError, RequestId, SampleFormat, SandboxPolicy,
-    StartError, StartErrorKind,
+    Architecture, BlockEndpoint, ClassInfo, Command, Configuration, Host, HostEvent, Instance,
+    Parameter, PluginDescriptor, PluginFormat, PluginRuntime, RenderError, RequestId, SampleFormat,
+    SandboxPolicy, StartError, StartErrorKind, WorkerCommand,
 };
 
 #[derive(Debug)]
@@ -121,6 +121,18 @@ impl HostHandle {
         Self {
             host: Host::new(worker),
         }
+    }
+
+    pub(crate) fn add_runtime_worker(
+        &mut self,
+        runtime: PluginRuntime,
+        architecture: Architecture,
+        worker: WorkerCommand,
+    ) {
+        self.host = self
+            .host
+            .clone()
+            .with_runtime_worker(runtime, architecture, worker);
     }
 
     pub(crate) fn scan(

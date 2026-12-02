@@ -276,10 +276,15 @@ native IPC, bundles, AppKit on the main thread and a packaged worker app. The
 same IPC state machine is used on all four.
 
 The consumer packages a matching worker executable beside their application.
-Plugin headers select a registered architecture-specific worker when no native
-slice exists; fixed-width IPC permits cross-architecture execution where the OS
-supports it, and recovery keeps the selected worker path.
-Startup negotiates protocol/version, without requiring matching architectures.
+Plugin headers select a registered runtime- and architecture-specific worker
+command when no native slice exists. A command can start the worker through a
+dynamic loader or emulator, with prefix arguments and child-only environment
+changes; recovery retains the complete command. Fixed-width IPC permits
+cross-architecture execution where the launcher and OS support it. A launcher
+must `exec` the worker, or keep the inherited descriptors and process group for
+its whole lifetime, so death detection, deadlines and termination still supervise
+the worker. Startup negotiates protocol/version without requiring matching
+architectures.
 Cargo dependencies alone do not install executables. Development ad-hoc signing
 and production Developer ID signing/notarization are separate paths.
 
