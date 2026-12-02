@@ -9,6 +9,7 @@
 __pycache__/
 
 /fuzz/target/
+/bindings/ffi/target/
 /fuzz/corpus/
 /fuzz/artifacts/
 /fuzz/coverage/

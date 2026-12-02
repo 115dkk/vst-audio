@@ -56,7 +56,9 @@ def build_sigpipe_probe(target=None):
         return None
     compiler = os.environ.get("CC_" + target.replace("-", "_")) if target else None
     compiler = shlex.split(compiler or os.environ.get("CC", "cc"))
-    directory = target_directory(target) / "debug"
+    # This crate is a workspace of its own: without CARGO_TARGET_DIR its
+    # library is under bindings/ffi/target, not under the root's target.
+    directory = target_directory(target, HERE) / "debug"
     executable = directory / "ffi-sigpipe"
     subprocess.run(
         [
