@@ -1,3 +1,7 @@
+use crate::{
+    VSTA_PLUGIN_FORMAT_AUTO, VSTA_PLUGIN_FORMAT_VST2, VSTA_PLUGIN_FORMAT_VST3,
+    VSTA_SAMPLE_FORMAT_F32, VSTA_SAMPLE_FORMAT_F64,
+};
 use std::{
     cell::Cell,
     collections::VecDeque,
@@ -85,9 +89,9 @@ fn render_error_kind(error: RenderError) -> &'static str {
 
 pub(crate) fn plugin_format(path: &Path, format: i32) -> Result<PluginFormat, Error> {
     match format {
-        1 => Ok(PluginFormat::Vst2),
-        2 => Ok(PluginFormat::Vst3),
-        0 => match path
+        VSTA_PLUGIN_FORMAT_VST2 => Ok(PluginFormat::Vst2),
+        VSTA_PLUGIN_FORMAT_VST3 => Ok(PluginFormat::Vst3),
+        VSTA_PLUGIN_FORMAT_AUTO => match path
             .extension()
             .and_then(|extension| extension.to_str())
             .map(str::to_ascii_lowercase)
@@ -105,8 +109,8 @@ pub(crate) fn plugin_format(path: &Path, format: i32) -> Result<PluginFormat, Er
 
 pub(crate) fn sample_format(value: i32) -> Result<SampleFormat, Error> {
     match value {
-        0 => Ok(SampleFormat::F32),
-        1 => Ok(SampleFormat::F64),
+        VSTA_SAMPLE_FORMAT_F32 => Ok(SampleFormat::F32),
+        VSTA_SAMPLE_FORMAT_F64 => Ok(SampleFormat::F64),
         _ => Err(Error::invalid("invalid sample format")),
     }
 }

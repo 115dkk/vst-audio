@@ -112,6 +112,9 @@ as described in ADR 0006. These packages carry their own versions, independent
 of the crate version, and are outside the release gate's shipped files, so
 changing them never releases the crates. The Python and C ABI binding crates
 have independent Cargo locks that the gate rewrites on a crate version bump.
+The hand-maintained C header is `bindings/ffi/include/vst_audio.h`;
+`bindings/ffi/tests/header.rs` keeps its declarations, layouts and constants in
+step with the Rust exports.
 
 Each wheel bundles the release worker of its platform under `vst_audio/_worker`
 with the licence notices of the worker's and the extension module's Rust

@@ -29,6 +29,13 @@ pub const VSTA_BLOCK_DELIVERED: i32 = 0;
 pub const VSTA_BLOCK_MISSED: i32 = 1;
 pub const VSTA_BLOCK_INVALID_BUFFER: i32 = 2;
 
+pub const VSTA_PLUGIN_FORMAT_AUTO: i32 = 0;
+pub const VSTA_PLUGIN_FORMAT_VST2: i32 = 1;
+pub const VSTA_PLUGIN_FORMAT_VST3: i32 = 2;
+
+pub const VSTA_SAMPLE_FORMAT_F32: i32 = 0;
+pub const VSTA_SAMPLE_FORMAT_F64: i32 = 1;
+
 pub const VSTA_RUNTIME_NATIVE: u32 = 0;
 pub const VSTA_RUNTIME_LINUX_GLIBC: u32 = 1;
 pub const VSTA_RUNTIME_WINDOWS: u32 = 2;
@@ -270,8 +277,8 @@ unsafe fn class_id(pointer: *const u8) -> Result<Option<[u8; 16]>, Error> {
 
 fn sample_format_value(format: SampleFormat) -> i32 {
     match format {
-        SampleFormat::F32 => 0,
-        SampleFormat::F64 => 1,
+        SampleFormat::F32 => VSTA_SAMPLE_FORMAT_F32,
+        SampleFormat::F64 => VSTA_SAMPLE_FORMAT_F64,
     }
 }
 
