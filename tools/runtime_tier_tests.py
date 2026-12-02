@@ -185,7 +185,10 @@ def build_foreign(tier: str) -> tuple[Path, Path, Path, Path]:
     missing = [path for path in (worker, fixture, advanced) if not path.is_file()]
     if missing:
         raise RuntimeError("foreign build omitted " + ", ".join(map(str, missing)))
-    layout = output / "runtime-tier-fixtures" / tier
+    # The glibc test models APK nativeLibraryDir and filesDir. Do not load a
+    # plugin from an executable Cargo artifact outside the staged filesDir.
+    layout = (ROOT / "target/android-glibc/files" if tier == "glibc"
+              else output / "runtime-tier-fixtures" / tier)
     matrix = layout / "Matrix.vst3"
     matrix_binary = matrix / "Contents" / folder / ("Matrix.vst3" if tier == "windows" else "Matrix.so")
     advanced_bundle = layout / "Advanced.vst3"
@@ -194,6 +197,13 @@ def build_foreign(tier: str) -> tuple[Path, Path, Path, Path]:
     )
     matrix_binary.parent.mkdir(parents=True, exist_ok=True)
     advanced_binary.parent.mkdir(parents=True, exist_ok=True)
+    if tier == "glibc":
+        from fixtures import copy_fresh
+        for source, binary in ((fixture, matrix_binary), (advanced, advanced_binary)):
+            copy_fresh(source, binary)  # replace even a previously read-only fixture
+            binary.chmod(0o400)
+        # The matrix module exports both VST entry points.
+        return worker, matrix_binary, matrix, advanced_bundle
     shutil.copyfile(fixture, matrix_binary)
     shutil.copyfile(advanced, advanced_binary)
     return worker, fixture, matrix, advanced_bundle
