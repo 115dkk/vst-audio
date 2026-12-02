@@ -22,6 +22,34 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
+/// Blocks SIGPIPE on the current thread without changing its process-wide
+/// disposition. Call at the start of a library-owned pipe writer thread and keep
+/// that thread's mask for its whole lifetime. A write to a closed pipe then
+/// returns EPIPE; a thread-directed pending SIGPIPE dies with this thread.
+/// Do not use this on a caller-owned thread: this function does not restore its mask.
+pub fn block_sigpipe_for_current_thread() -> io::Result<()> {
+    let mut signals = std::mem::MaybeUninit::<libc::sigset_t>::zeroed();
+    // SAFETY: sigemptyset initializes the writable storage for one signal set.
+    if unsafe { libc::sigemptyset(signals.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: sigemptyset succeeded and initialized the signal set.
+    let mut signals = unsafe { signals.assume_init() };
+    // SAFETY: initialized signal set and a valid signal number.
+    if unsafe { libc::sigaddset(&mut signals, libc::SIGPIPE) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a readable initialized set; only the current thread's mask changes.
+    // No previous mask is requested because this thread will never restore it.
+    let result = unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &signals, std::ptr::null_mut()) };
+    if result == 0 {
+        Ok(())
+    } else {
+        // pthread_sigmask returns the error number rather than setting errno.
+        Err(io::Error::from_raw_os_error(result))
+    }
+}
+
 pub fn suppress_error_dialogs() {
     let limit = libc::rlimit {
         rlim_cur: 0,
@@ -1721,6 +1749,37 @@ mod realtime_tests {
         })
         .join()
         .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod sigpipe_tests {
+    use super::*;
+
+    fn blocked() -> bool {
+        // Initialize even the words a platform's signal-mask query may leave unused.
+        let mut mask = std::mem::MaybeUninit::<libc::sigset_t>::zeroed();
+        // SAFETY: null input only queries the mask into writable signal-set storage.
+        let result = unsafe {
+            libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), mask.as_mut_ptr())
+        };
+        assert_eq!(result, 0);
+        // SAFETY: the successful query initialized mask.
+        let mask = unsafe { mask.assume_init() };
+        // SAFETY: initialized readable signal set and valid signal number.
+        unsafe { libc::sigismember(&mask, libc::SIGPIPE) == 1 }
+    }
+
+    #[test]
+    fn sigpipe_is_blocked_only_on_the_owned_writer_thread() {
+        let caller_mask = blocked();
+        std::thread::spawn(|| {
+            block_sigpipe_for_current_thread().unwrap();
+            assert!(blocked());
+        })
+        .join()
+        .unwrap();
+        assert_eq!(blocked(), caller_mask);
     }
 }
 

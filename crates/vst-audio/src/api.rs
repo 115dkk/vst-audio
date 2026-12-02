@@ -169,6 +169,14 @@ impl PluginDescriptor {
     }
 }
 
+/// Starts and supervises out-of-process plugins.
+///
+/// On Unix, writes to a dead worker never raise SIGPIPE in the host process,
+/// whatever SIGPIPE's process-wide disposition is. The library does not change
+/// that disposition or install a handler, and leaves no SIGPIPE pending on a
+/// caller-owned thread. Worker death is reported only through the existing
+/// errors and host events. Pipe writes run on library-owned threads that block
+/// SIGPIPE for their whole lifetime; realtime wakeups use MSG_NOSIGNAL.
 #[derive(Clone, Debug)]
 pub struct Host {
     worker: WorkerCommand,

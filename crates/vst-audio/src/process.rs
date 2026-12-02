@@ -130,6 +130,16 @@ impl Transport {
             }
         });
         thread::spawn(move || {
+            #[cfg(unix)]
+            if let Err(error) = runtime::block_sigpipe_for_current_thread() {
+                let _ = failed.send(TransportFailure {
+                    operation: "block SIGPIPE",
+                    reason: error.to_string(),
+                });
+                drop(rx);
+                writer_queue.store(0, Ordering::Release);
+                return;
+            }
             while let Ok(frame) = rx.recv() {
                 match write_frame(&mut output, &frame) {
                     Ok(()) => {

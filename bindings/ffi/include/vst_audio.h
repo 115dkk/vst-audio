@@ -19,6 +19,12 @@
  * 10. Release bytes and lists when done, stop processing and free the block
  *     endpoint, then free the plugin and finally the host.
  *
+ * On Unix, a write to a dead worker never raises SIGPIPE in the host process,
+ * whatever SIGPIPE's process-wide disposition is. The library does not change
+ * that disposition or install a handler, and leaves no SIGPIPE pending on a
+ * thread it does not own. Worker death is reported through the existing error
+ * and event channels only.
+ *
  * Byte strings are UTF-8 pointer-and-length pairs and are not NUL-terminated.
  * Error text and error kinds are per-thread; read them on the calling thread
  * before making another ABI call there. Only the two vsta_blocks_process_*

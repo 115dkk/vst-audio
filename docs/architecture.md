@@ -187,6 +187,25 @@ request IDs. Bulk state transfer must not starve lifecycle or watchdog traffic.
 Queued work and notifications have bounded storage and explicit overflow.
 The wire ABI never contains Rust object layout or process-local pointers.
 
+On Unix, a write to a dead worker never raises SIGPIPE in the host process,
+whatever SIGPIPE's process-wide disposition is. The library neither changes that
+disposition nor installs a handler, and leaves no SIGPIPE pending on a thread it
+does not own. Worker death is reported through the existing errors and events.
+All control frames, including startup, state restore and shutdown, are written by
+a library-owned thread that blocks SIGPIPE before its first write and keeps that
+mask until it exits. A thread-directed pending SIGPIPE dies with that thread.
+Failure to set the mask aborts the writer before it can write and is reported as
+a transport error. Caller-thread ring wakeups already use `MSG_NOSIGNAL`; the
+ring itself is shared memory. The host does not write to the worker's standard
+streams (stdin/stdout are `/dev/null`, stderr is inherited).
+
+The standalone C regression in `bindings/ffi/tests/sigpipe.c` resets SIGPIPE to
+SIG_DFL, hangs a fixture's control thread, fills its input queue, and observes a
+host thread blocked in `write(2)` through `/proc` before killing the worker. It
+checks continued ABI calls, unchanged disposition/mask and no pending SIGPIPE on
+the caller. The FFI test runner executes it on Linux/Android; its `/proc` process
+and syscall observation is not available on macOS.
+
 Realtime blocks use preallocated shared memory, sequence numbers, configuration
 generations and sample positions. The application creates the mapping, and on
 Linux seals its `memfd` so a worker holding the descriptor cannot resize it;

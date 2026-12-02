@@ -2,6 +2,7 @@
 import argparse
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -9,7 +10,7 @@ import sys
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-from fixtures import prepare
+from fixtures import prepare, target_directory, target_platform
 
 
 def check_header():
@@ -47,6 +48,41 @@ def check_header():
     print(f"header syntax checks: {', '.join(checks)}")
 
 
+def build_sigpipe_probe(target=None):
+    target = target or os.environ.get("CARGO_BUILD_TARGET")
+    if target_platform(target) not in ("linux", "android"):
+        print("SIGPIPE probe skipped: process/syscall observation requires "
+              "Linux or Android /proc")
+        return None
+    compiler = os.environ.get("CC_" + target.replace("-", "_")) if target else None
+    compiler = shlex.split(compiler or os.environ.get("CC", "cc"))
+    directory = target_directory(target) / "debug"
+    executable = directory / "ffi-sigpipe"
+    subprocess.run(
+        [
+            *compiler,
+            "-std=c99",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-pedantic",
+            "-I",
+            str(HERE / "include"),
+            str(HERE / "tests" / "sigpipe.c"),
+            "-L",
+            str(directory / "deps"),
+            "-Wl,-rpath," + str(directory / "deps"),
+            "-lvst_audio_ffi",
+            "-pthread",
+            "-o",
+            str(executable),
+        ],
+        cwd=ROOT,
+        check=True,
+    )
+    return executable
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--target")
@@ -77,6 +113,9 @@ def main():
         env=environment,
         check=True,
     )
+    probe = build_sigpipe_probe(target)
+    if probe is not None:
+        subprocess.run([str(probe)], cwd=ROOT, env=environment, check=True, timeout=180)
 
 
 if __name__ == "__main__":
