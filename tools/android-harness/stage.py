@@ -22,10 +22,9 @@ TARGETS = {"aarch64-linux-android": ("arm64-v8a", 183, "aarch64-android"),
 SUITES = {"offline", "native", "processes", "load_task", "latency", "supervision",
           "runtime", "application", "features", "long_callbacks", "stress",
           "scheduling", "vst3_hardening", "vst2_hardening"}
-BLOCKED = {
-    "processes": "uses ps, /system/bin/kill and a fixture executing /bin/sleep",
-    "runtime": "uses external kill; a missing kill even produces a false pass",
-}
+# Suites the runner must refuse to start, with the reason. None today: processes
+# and runtime used ps, kill and /bin/sleep until they were made self-contained.
+BLOCKED: dict[str, str] = {}
 ANDROID_ABSENT = {"parameter_edit_overflow_keeps_latest_value_and_reports_refresh",
                   "resize_reaches_application_floating_and_embedded"}
 ENV = {"VST_AUDIO_WORKER": "${NATIVE}/libvst_audio_worker.so",

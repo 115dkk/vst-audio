@@ -31,7 +31,7 @@ fun main() {
         val glibcCount = staged.count { it.name.startsWith("glibc/") }
         check(glibcCount == 0 || glibcCount == 2)
         check(staged.size == 22 + glibcCount)
-        check(staged.count { Plan.blockedReason(it) != null } == 2)
+        check(staged.none { Plan.blockedReason(it) != null })
     }
     test("substitute inside the fixed JSON runtime command") {
         val entry = Plan.parse(glibcJson).single()
@@ -94,11 +94,11 @@ fun main() {
         check(value == "/apk/with spaces/\${TMP}/x|/files|/cache/new")
         rejects { Plan.substitute("\${HOME}", native, native, native) }
     }
-    test("known external-command suites are blocked") {
+    test("no suite is blocked") {
         val native = Plan.parse(json).single()
         check(Plan.blockedReason(native) == null)
-        check(Plan.blockedReason(native.copy(exe = "libtest_processes.so"))!!.startsWith("BLOCKED:"))
-        check(Plan.blockedReason(native.copy(exe = "libtest_runtime.so"))!!.startsWith("BLOCKED:"))
+        check(Plan.blockedReason(native.copy(exe = "libtest_processes.so")) == null)
+        check(Plan.blockedReason(native.copy(exe = "libtest_runtime.so")) == null)
     }
     val good = EntryResult("native", 0, false, 123, "")
     test("result formatting records status and duration") {

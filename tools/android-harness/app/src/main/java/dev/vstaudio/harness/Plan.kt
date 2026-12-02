@@ -49,11 +49,10 @@ internal object Plan {
         }
     }
 
-    fun blockedReason(entry: PlanEntry): String? = when (entry.exe) {
-        "libtest_processes.so" -> "BLOCKED: processes uses external ps/kill and fixture /bin/sleep; Rust changes required"
-        "libtest_runtime.so" -> "BLOCKED: runtime invokes external kill (and may falsely pass when kill is missing); Rust changes required"
-        else -> null
-    }
+    /** A reason not to start an entry, for suites known to need programs the
+     * sandbox lacks. No suite is in that state today. */
+    @Suppress("UNUSED_PARAMETER")
+    fun blockedReason(entry: PlanEntry): String? = null
 
     fun parse(text: String): List<PlanEntry> {
         require(text.length <= 1024 * 1024) { "Plan exceeds 1 MiB" }
