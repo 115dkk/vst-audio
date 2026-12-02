@@ -24,3 +24,8 @@ pub mod mapping;
 #[cfg(unix)]
 #[path = "unix/runtime.rs"]
 pub mod runtime;
+
+#[cfg(all(unix, feature = "__test-processes"))]
+#[path = "unix/test_support.rs"]
+#[doc(hidden)]
+pub mod test_support;

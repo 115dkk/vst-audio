@@ -24,6 +24,7 @@ vst-audio-transport-sys.workspace = true
 
 [dev-dependencies]
 vst-audio-test-window = { path = "../vst-audio-test-window" }
+vst-audio-transport-sys = { workspace = true, features = ["__test-processes"] }
 assert_no_alloc.workspace = true
 tempfile = "3"
 png = "0.18"

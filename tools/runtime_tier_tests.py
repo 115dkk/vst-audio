@@ -18,11 +18,28 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-CONTAINER_TARGET = Path("/root/cargo-target/vst-audio")
-TERMUX_TARGET = (
+CONTAINER_ROOT = (
     Path(os.environ.get("PREFIX", "/data/data/com.termux/files/usr"))
-    / "var/lib/proot-distro/containers/ubuntu/rootfs/root/cargo-target/vst-audio"
+    / "var/lib/proot-distro/containers/ubuntu/rootfs"
 )
+
+
+def container_target_directory() -> Path:
+    configured = os.environ.get("CARGO_TARGET_DIR")
+    if configured:
+        directory = Path(configured)
+        return directory if directory.is_absolute() else ROOT / directory
+    return Path("/root/cargo-target") / ROOT.name
+
+
+def termux_path(container_path: Path) -> Path:
+    if container_path.is_relative_to("/data/data") or container_path.is_relative_to("/sdcard"):
+        return container_path
+    return CONTAINER_ROOT / container_path.relative_to("/")
+
+
+CONTAINER_TARGET = container_target_directory()
+TERMUX_TARGET = termux_path(CONTAINER_TARGET)
 FALLBACK_TOTAL = 9
 
 
