@@ -55,7 +55,7 @@ internal object Plan {
         }
     }
 
-    private val placeholder = Regex("\\$\\{([^}]+)}")
+    private val placeholder = Regex("\\$\\{([^}]+)\\}")
     private fun validatePlaceholders(value: String) {
         require(placeholder.findAll(value).all { it.groupValues[1] in setOf("NATIVE", "FILES", "TMP") }) { "Unknown placeholder" }
         require("\${" !in placeholder.replace(value, "")) { "Unclosed placeholder" }

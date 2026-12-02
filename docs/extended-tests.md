@@ -142,10 +142,13 @@ executes a shell or a kill utility. Procfs or cleanup failures fail the run;
 cleanup failures stop further invocations. This is for the fixed trusted test
 payload, not containment of arbitrary hostile daemons. The APK opens no sockets.
 
-**Verified locally:** Python plan/staging tests, JVM parsing/substitution/result
-tests, the arm64 debug APK build, package metadata and payload entries, and
-16 KiB ELF LOAD alignment. **Not verified:** installation, application-sandbox
-execution, procfs-based timeout cleanup, MediaStore export, x86_64 payload or
-emulator execution. No device or emulator run has happened; the existing Termux
-results remain the only native execution evidence. The launcher UI and two
-blocked suites are explicit unfinished work, not passing coverage.
+**Verified:** Python plan/staging tests, JVM parsing/substitution/result tests,
+the arm64 debug APK build, package metadata and payload entries, and 16 KiB ELF
+LOAD alignment. On an SM-S948N (Android 17, SDK 37) the APK was installed over
+adb and `am instrument` ran the plan: `HARNESS PASSED 20/22`, the two failures
+being the blocked `processes` and `runtime` entries (2026-12-02). The first
+device run found a defect the JVM tests could not: Android's ICU regular
+expressions reject an unescaped closing brace that desktop Java accepts.
+**Not verified:** procfs-based timeout cleanup (no entry timed out), the Run
+button and MediaStore export, the x86_64 payload and emulator execution. The
+two blocked suites are unfinished work, not passing coverage.

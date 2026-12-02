@@ -26,8 +26,12 @@ Android 17 device at SDK 37. This runs in Termux's targetSdk-28 application
 domain. The workspace unit tests, C ABI tests and the native VST2/VST3 offline,
 process, loading, latency, supervision, runtime, application, feature,
 long-callback, stress, scheduling and hardening suites ran against Android-built
-workers and fixtures. An APK targeting API 34 or newer, with the worker installed
-in `nativeLibraryDir`, has not been tested yet. The app's refusal of `SCHED_FIFO`
+workers and fixtures. In an application sandbox at targetSdk 36 (the harness APK
+of `tools/android-harness`, on the same device, 2026-12-02) the worker started
+from `nativeLibraryDir`, loaded the VST2 fixtures from there and the VST3
+bundles from the app's own storage, and 20 of the plan's 22 invocations passed;
+the other two (`processes`, `runtime`) are blocked in the plan because those
+tests start `ps`, `kill` and `/bin/sleep`. The app's refusal of `SCHED_FIFO`
 was observed and the normal-priority continuation passed. `llvm-readelf -l`
 reported `0x4000` alignment for every `LOAD` segment in the worker, fixtures,
 C ABI library and test executables. Android x86_64 bundle lookup is implemented
