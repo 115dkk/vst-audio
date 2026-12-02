@@ -152,7 +152,25 @@ macro_rules! format_tests {
             #[test]
             #[ignore = "needs vst-audio-worker and the test plugin; run by the plughost CI job"]
             fn start_and_process_matrix_with_latency() {
+                let started = start(0);
+                assert_eq!(started.latency_frames, 64);
+                assert_eq!(started.output_wave_bits, [1, 2, 4, 8, 16, 32]);
+                for sequence in 1..=3 {
+                    publish(&started, sequence);
+                    complete(&started, sequence);
+                    verify_output(&started, sequence, 1);
+                }
+            }
+
+            // Measured by tools/runtime_tier_tests.py, which registers the tier's
+            // worker through VST_AUDIO_RUNTIME; the other runs have no such worker.
+            #[test]
+            #[ignore = "runtime tier measuring fixture required"]
+            fn runtime_tier_matrix_numeric_audio() {
                 const FRAMES: usize = 3 * 480;
+                if std::env::var_os("VST_AUDIO_RUNTIME").is_none() {
+                    return;
+                }
                 let (_, plugin) = paths();
                 let descriptor = PluginDescriptor::new(plugin, $format);
                 let configuration = Configuration {

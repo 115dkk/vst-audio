@@ -109,7 +109,7 @@ pub fn plugin_architectures(
 fn vst3_binary_candidates(bundle: &Path, name: &std::ffi::OsStr) -> Vec<std::path::PathBuf> {
     #[cfg(target_os = "windows")]
     {
-        return [
+        [
             "x86-win",
             "x86_64-win",
             "arm64-win",
@@ -118,7 +118,7 @@ fn vst3_binary_candidates(bundle: &Path, name: &std::ffi::OsStr) -> Vec<std::pat
         ]
         .into_iter()
         .map(|folder| bundle.join("Contents").join(folder).join(name))
-        .collect();
+        .collect()
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -653,6 +653,7 @@ mod tests {
         header
     }
 
+    #[cfg(not(target_os = "windows"))]
     fn pe(architecture: Architecture) -> Vec<u8> {
         let mut header = vec![0; 128];
         header[..2].copy_from_slice(b"MZ");

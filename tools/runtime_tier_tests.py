@@ -292,7 +292,7 @@ def measure(options: argparse.Namespace) -> tuple[int, int, float | None, str]:
         VST_AUDIO_RUNTIME_WORKER=json.dumps(command),
     )
     offline_total = listed_count(offline, None)
-    native_filter = "start_and_process_matrix_with_latency"
+    native_filter = "runtime_tier_matrix_numeric_audio"
     native_total = listed_count(native, native_filter)
     total = offline_total + native_total
     if total == 0:
