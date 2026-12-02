@@ -71,6 +71,15 @@ val verifyStaged by tasks.registering {
             assets.resolve("fixtures/Advanced.vst3").isDirectory) {
             "Incomplete Android payload. Run stage.py again before building."
         }
+        if (staging.getProperty("glibc") == "true") {
+            check(native.resolve("libvst_rtld.so").isFile && listOf(
+                "worker", "lib/libc.so.6", "lib/libgcc_s.so.1",
+                "Matrix.vst3/Contents/aarch64-linux/Matrix.so",
+                "Advanced.vst3/Contents/aarch64-linux/Advanced.so",
+            ).all { assets.resolve("glibc/$it").isFile }) {
+                "Incomplete glibc payload. Run stage.py --glibc <directory> again."
+            }
+        }
     }
 }
 tasks.named("preBuild") { dependsOn(verifyStaged) }

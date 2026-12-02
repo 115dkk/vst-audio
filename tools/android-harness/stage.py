@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import struct
+import subprocess
 import tempfile
 import time
 
@@ -35,7 +36,26 @@ ENV = {"VST_AUDIO_WORKER": "${NATIVE}/libvst_audio_worker.so",
        "TMPDIR": "${TMP}", "TMP": "${TMP}", "TEMP": "${TMP}"}
 
 
-def generate_plan(target, source=None):
+GLIBC_COMMAND = ["${NATIVE}/libvst_rtld.so", "--inhibit-cache", "--library-path",
+                 "${FILES}/glibc/lib", "${FILES}/glibc/worker"]
+GLIBC_FIXTURES = {
+    "VST_AUDIO_TEST_VST2": "${FILES}/glibc/Matrix.vst3/Contents/aarch64-linux/Matrix.so",
+    "VST_AUDIO_TEST_VST3": "${FILES}/glibc/Matrix.vst3",
+    "VST_AUDIO_ADVANCED_VST2": "${FILES}/glibc/Advanced.vst3/Contents/aarch64-linux/Advanced.so",
+    "VST_AUDIO_ADVANCED_VST3": "${FILES}/glibc/Advanced.vst3",
+}
+# tools/android-glibc/stage.py's exact build-time hardening edits. Verify the
+# approved original member digest after reversing ONLY this edit in memory;
+# publish the already hardened input unchanged, never the reconstructed image.
+GLIBC_PATCHES = {
+    "native/libvst_rtld.so": (0x1f498, 0x540009e1, 0x1400004f, "ld-linux-aarch64.so.1"),
+    "files/lib/libc.so.6": (0xf1240, 0x54000ac1, 0x14000056, "libc.so.6"),
+}
+GLIBC_MODULES = ("Matrix.vst3/Contents/aarch64-linux/Matrix.so",
+                 "Advanced.vst3/Contents/aarch64-linux/Advanced.so")
+
+
+def generate_plan(target, source=None, glibc=False):
     """Evaluate only native_tests.py's invocation block, with a recording run.
 
     The source is trusted checkout code, not APK input. No imports, Cargo,
@@ -84,6 +104,18 @@ def generate_plan(target, source=None):
                      "env": env, "timeoutSeconds": 300})
     if {entry["exe"] for entry in plan} != {f"libtest_{s}.so" for s in SUITES}:
         raise ValueError("Android suite coverage changed; audit native_tests.py")
+    if glibc:
+        if target != "aarch64-linux-android":
+            raise ValueError("the pinned glibc payload supports only aarch64-linux-android")
+        # Match tools/runtime_tier_tests.py: the complete offline suite and only
+        # the native runtime-tier numeric tests, using the same matrix module
+        # for both VST2 and VST3. Keep bionic VST_AUDIO_WORKER for Host::new.
+        env = dict(ENV, **GLIBC_FIXTURES, VST_AUDIO_RUNTIME="glibc",
+                   VST_AUDIO_RUNTIME_WORKER=json.dumps(GLIBC_COMMAND))
+        for suite, filters in (("offline", []), ("native", ["runtime_tier_matrix_numeric_audio"])):
+            plan.append({"name": f"glibc/{suite}", "exe": f"libtest_{suite}.so",
+                         "args": filters + ["--ignored", "--nocapture", "--test-threads=1"],
+                         "env": dict(env), "timeoutSeconds": 300})
     return plan
 
 
@@ -117,7 +149,7 @@ def copy_stable(source, destination):
     raise RuntimeError(f"payload still changing after five copies: {source}")
 
 
-def check_elf(path, machine, executable=False):
+def check_elf(path, machine, executable=False, interpreter=b"/system/bin/linker64"):
     with path.open("rb") as stream:
         header = stream.read(64)
         if len(header) != 64 or header[:6] != b"\x7fELF\x02\x01":
@@ -143,8 +175,8 @@ def check_elf(path, machine, executable=False):
                 interp = True
                 at, length = struct.unpack_from("<Q", p, 8)[0], struct.unpack_from("<Q", p, 32)[0]
                 stream.seek(at)
-                if stream.read(length).rstrip(b"\0") != b"/system/bin/linker64":
-                    raise ValueError(f"not an Android executable interpreter: {path}")
+                if stream.read(length).rstrip(b"\0") != interpreter:
+                    raise ValueError(f"unexpected ELF interpreter: {path}")
         if not loads or (executable and not interp):
             raise ValueError(f"missing LOAD or executable interpreter: {path}")
 
@@ -158,14 +190,63 @@ def newest_executable(directory, suite):
     return max(candidates, key=lambda p: p.stat().st_mtime_ns)
 
 
-def stage(target, profile="debug"):
+def verify_glibc_member(path, relative, pins):
+    data = path.read_bytes()
+    if relative in GLIBC_PATCHES:
+        at, original, hardened, member = GLIBC_PATCHES[relative]
+        if data[at:at + 4] != hardened.to_bytes(4, "little"):
+            raise ValueError(f"{relative}: missing pinned permission-retry hardening")
+        data = data[:at] + original.to_bytes(4, "little") + data[at + 4:]
+        expected = pins["glibc_deb"]["members"][member]
+    elif relative == "files/lib/libgcc_s.so.1":
+        expected = pins["libgcc_s"]["member_sha256"]
+    else:
+        raise ValueError(f"not a pinned member: {relative}")
+    if hashlib.sha256(data).hexdigest() != expected:
+        raise ValueError(f"{relative}: unexpected SHA-256; refusing glibc payload")
+
+
+def stage_glibc(source, libs, assets, target):
+    if target != "aarch64-linux-android":
+        raise ValueError("the pinned glibc payload supports only aarch64-linux-android")
+    source = Path(source)
+    expected = {"native/libvst_rtld.so", "files/worker", "files/lib/libc.so.6",
+                "files/lib/libgcc_s.so.1", *("files/" + p for p in GLIBC_MODULES)}
+    found = set()
+    for path in source.rglob("*"):
+        if path.is_symlink():
+            raise ValueError(f"glibc payload symlinks are not supported: {path}")
+        if path.is_file():
+            found.add(path.relative_to(source).as_posix())
+    if found != expected:
+        raise ValueError(f"glibc layout mismatch: missing={sorted(expected - found)}, extra={sorted(found - expected)}")
+    pins = json.loads((ROOT / "tools/android-glibc/pins.json").read_text())
+    for relative in sorted(expected):
+        native = relative == "native/libvst_rtld.so"
+        destination = libs / "libvst_rtld.so" if native else assets / "glibc" / relative.removeprefix("files/")
+        copy_stable(source / relative, destination)
+        # libc's nominal interpreter is not executed; it is mapped by our rtld.
+        interpreter = (b"/data/data/com.termux/files/usr/glibc/lib/ld-linux-aarch64.so.1"
+                       if relative == "files/lib/libc.so.6" else b"/lib/ld-linux-aarch64.so.1")
+        check_elf(destination, TARGETS[target][1], relative == "files/worker", interpreter)
+        if relative in GLIBC_PATCHES or relative == "files/lib/libgcc_s.so.1":
+            verify_glibc_member(destination, relative, pins)
+        if relative.removeprefix("files/") in GLIBC_MODULES:
+            # Strip only a staged copy of our two fixture modules. The pinned
+            # loader, libraries and pre-stripped worker stay byte-identical.
+            subprocess.run(["llvm-strip", "-s", str(destination)], check=True)
+            check_elf(destination, TARGETS[target][1], interpreter=interpreter)
+        destination.chmod(0o500 if native else 0o400)
+
+
+def stage(target, profile="debug", glibc=None):
     abi, machine, folder = TARGETS[target]
     directory = target_directory(target) / profile
-    plan = generate_plan(target)
     main = HERE / "app/src/main"
     # Remove the completion marker first: a failed stage must never build a stale APK.
     marker = HERE / "staged.properties"
     marker.unlink(missing_ok=True)
+    plan = generate_plan(target, glibc=glibc is not None)
     with tempfile.TemporaryDirectory(prefix=".stage-", dir=HERE) as temporary:
         temporary = Path(temporary)
         libs = temporary / "jniLibs" / abi
@@ -194,6 +275,8 @@ def stage(target, profile="debug"):
                     copy_stable(path, dest)
                     if dest.suffix == ".so":
                         check_elf(dest, machine)
+        if glibc is not None:
+            stage_glibc(glibc, libs, assets, target)
         (assets / "plan.json").write_text(json.dumps(plan, indent=2) + "\n")
         # These directories are generated outputs only, never source files.
         for name in ("jniLibs", "assets"):
@@ -201,7 +284,7 @@ def stage(target, profile="debug"):
             if destination.exists():
                 shutil.rmtree(destination)
             shutil.move(str(temporary / name), destination)
-        marker.write_text(f"abi={abi}\ntarget={target}\nprofile={profile}\n")
+        marker.write_text(f"abi={abi}\ntarget={target}\nprofile={profile}\nglibc={str(glibc is not None).lower()}\n")
     print(f"Staged {len(plan)} invocations / {len(SUITES)} suites for {target} ({abi})")
     for suite, reason in BLOCKED.items():
         print(f"BLOCKED at run time: {suite}: {reason}")
@@ -213,5 +296,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", required=True, choices=TARGETS)
     parser.add_argument("--profile", default="debug", choices=("debug", "release"))
+    parser.add_argument("--glibc", type=Path, help="verified android-glibc staging directory with both fixture bundles")
     options = parser.parse_args()
-    stage(options.target, options.profile)
+    stage(options.target, options.profile, options.glibc)

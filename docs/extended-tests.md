@@ -75,6 +75,44 @@ retries files modified during copying, checks Android ELF architecture and
 plan, ABI marker and build outputs are gitignored. An unstaged build fails with
 a staging instruction. Stage and Gradle must not run concurrently.
 
+To include the experimental glibc tier, first prepare the fixed runtime with
+[`tools/android-glibc`](../tools/android-glibc/README.md) and its two glibc fixture
+bundles, then add the build-time `--glibc` option. The input directory must hold
+`native/libvst_rtld.so` and `files/{worker,lib/libc.so.6,lib/libgcc_s.so.1}` plus
+`files/Matrix.vst3` and `files/Advanced.vst3`. Only the pinned arm64 runtime is
+supported; an x86_64 target or mismatched ELF architecture is rejected.
+
+```sh
+CARGO_TARGET_DIR=/path/to/cargo-target python3 -I tools/android-harness/stage.py \
+  --target aarch64-linux-android --glibc /path/to/android-glibc
+```
+
+The stager verifies all three third-party members against
+`tools/android-glibc/pins.json`. For the loader and libc it requires the exact
+permission-retry hardening from that tool, reverses that one instruction only
+in memory, then checks the original pinned member digest. It copies the
+hardened inputs unchanged. Only copies of the two workspace fixture modules
+are stripped with `llvm-strip -s`; worker, loader, libc and libgcc remain
+byte-identical. Unexpected files and symlinks are rejected. See the glibc tool's
+README for provenance, licences and corresponding-source requirements; this
+local measurement APK is not a completed distributor licence/source bundle.
+
+The APK extracts the glibc assets into `${FILES}/glibc` as mode 0400 files,
+including the worker and fixture modules. Only `libvst_rtld.so`, installed in
+`nativeLibraryDir`, is executed. It maps the worker in its own process with
+`--inhibit-cache --library-path <private-glibc-lib> <private-worker>`; it is not
+a shell or an arbitrary command facility. The packed JSON-valued
+`VST_AUDIO_RUNTIME_WORKER` is validated against that exact five-element command
+before substitution. Paths containing a quote, backslash or control character
+are rejected so they cannot alter the JSON. No `LD_*` environment is inherited.
+
+When refreshing Cargo outputs, confirm the staged `libtest_native.so` lists
+both `runtime_tier_matrix_numeric_audio` tests and `libtest_offline.so` lists
+`runtime_tier_realtime_factor_10_seconds` with `--list --ignored` on a matching
+Android host. Listing does not execute the tests. Old executables may otherwise
+omit this coverage; the runner rejects a zero-test result and a glibc offline
+success without a timing measurement.
+
 Optional environment variables (or Gradle `-P` properties) `HARNESS_KEYSTORE`,
 `HARNESS_STORE_PASSWORD`, `HARNESS_KEY_PASSWORD` and `HARNESS_KEY_ALIAS` select a
 local debug key; the alias defaults to `androiddebugkey`. Without a keystore
@@ -93,7 +131,26 @@ adb shell run-as dev.vstaudio.harness cat files/vst-audio-harness-report.txt > r
 ```
 
 The runner reports each invocation with `sendStatus` and finishes its report
-with `HARNESS PASSED n/N`. Success requires `N > 0`, `n == N`, the final
+with `HARNESS PASSED n/N` followed by `HARNESS GLIBC PASSED n/N`. Counts are
+**plan invocations**, not individual Rust tests: without glibc the denominators
+are 22 and 0; with glibc they are 24 and 2. `glibc/offline` runs seven Rust tests,
+including the ten-second render, and `glibc/native` runs the two
+`runtime_tier_matrix_numeric_audio` tests. Their environment sets
+`VST_AUDIO_RUNTIME=glibc`, the fixed JSON loader command, and all fixture paths
+to the glibc bundles (the Matrix module is also the VST2 fixture).
+
+For the glibc offline entry, `HARNESS GLIBC REALTIME_FACTOR <value>` is the
+reported `RUNTIME_TIER_PROCESS_SECONDS` divided by 10, not the invocation's
+wall-clock duration. A lower value means faster rendering; it is not a
+realtime scheduling or hardware latency measurement. Missing timing is reported
+as `n/a` and prevents an otherwise successful offline entry from passing.
+Instrumentation also returns `glibcSummary`, `glibcPassed`, `glibcPassedCount`
+and `glibcTotal`, allowing a separate tier gate. `glibcPassed=true` and
+`glibcSummary=HARNESS GLIBC PASSED 2/2` indicate that both glibc invocations
+passed, even while the two blocked native entries keep the whole plan failed.
+A glibc denominator of zero means the tier was not staged, never a passing tier.
+
+Whole-plan success requires `N > 0`, `n == N`, the final
 `INSTRUMENTATION_RESULT: passed=true` and `INSTRUMENTATION_CODE: -1`
 (`Activity.RESULT_OK`). Android's `am instrument` shell exit status alone is
 **not** a test result. For example, after the command above:
@@ -111,16 +168,15 @@ sys.exit(0 if ok else 1)
 PY
 ```
 
-The launcher activity's state/call wiring runs the same plan and exports the
-full report through `MediaStore.Downloads`, replacing this installation's
-previous `vst-audio-harness-report.txt` without a storage permission. **The
-screen owner's Run button and monospace TextView still need to be connected in
-`MainActivity.onCreate`/`render`; this APK currently has no usable button UI.**
-Once connected, keep the activity visible and tap Run; its wiring keeps the
-screen on during the run. No foreground service or wake-lock permission is used.
+The launcher activity's Run button runs the same plan and exports the full
+report through `MediaStore.Downloads`, replacing this installation's previous
+`vst-audio-harness-report.txt` without a storage permission. Keep the activity
+visible during the run; it keeps the screen on. No foreground service or
+wake-lock permission is used.
 
 The plan derives arguments, skips and fixture modes from `tools/native_tests.py`.
-It contains 22 invocations over 14 integration suites. Two separate editor-only
+Its base plan contains 22 invocations over 14 integration suites; `--glibc`
+appends `glibc/offline` and `glibc/native` after them. Two separate editor-only
 invocations compiled out on Android (the application edit flood and VST2 resize)
 are omitted, as are worker-sys, embedding, desktop sandbox and third-party suites.
 An exit code of zero with zero selected Rust tests is not counted as a pass.
@@ -149,6 +205,21 @@ adb and `am instrument` ran the plan: `HARNESS PASSED 20/22`, the two failures
 being the blocked `processes` and `runtime` entries (2026-12-02). The first
 device run found a defect the JVM tests could not: Android's ICU regular
 expressions reject an unescaped closing brace that desktop Java accepts.
-**Not verified:** procfs-based timeout cleanup (no entry timed out), the Run
-button and MediaStore export, the x86_64 payload and emulator execution. The
-two blocked suites are unfinished work, not passing coverage.
+The glibc addition has passed Python staging/pin/architecture checks, JVM
+JSON substitution/validation and result/measurement tests, and the signed arm64
+APK build. The staged native executable lists both runtime-tier numeric tests;
+the offline executable lists all seven tests including the ten-second render.
+The four non-fixture glibc files match their inputs byte for byte; all six glibc
+ELFs have 0x10000 LOAD alignment after fixture stripping. The separate Termux
+experiment reported 9/9 Rust tests and a realtime factor of 0.089; that was in
+Termux's targetSdk-28 domain, not this application.
+
+**Not verified:** the glibc APK has not been installed or run in the application
+sandbox. Its execution of the extracted loader, executable mappings of mode-0400
+private worker/libraries, glibc syscalls under the app seccomp filter, SELinux
+access and supervision must be measured there. The loader's compiled-in Termux
+search directory is not available to this app; the packed dependency closure
+must suffice without it. A 16 KiB-page device is still untested. Procfs-based
+timeout cleanup (no entry timed out in the earlier native run), the Run button
+and MediaStore export, the x86_64 payload and emulator execution also remain
+unverified. The two blocked suites are unfinished work, not passing coverage.

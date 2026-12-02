@@ -19,23 +19,25 @@ internal class PlanRunner(private val context: Context) {
             val lock = try { lockFile.channel.tryLock() } catch (_: java.nio.channels.OverlappingFileLockException) { null }
             if (lock == null) {
                 val result = RunResult(emptyList(), 1, "Another harness run is active")
-                log("Another harness run is active\n${result.summary()}")
+                log("Another harness run is active\n${result.summaryLines()}")
                 return result // do not overwrite an active run's report
             }
             lock.use { return runLocked(log, status) }
         }
     }
 
-    private fun extract(asset: String, destination: File) {
+    private fun extract(asset: String, destination: File, readOnly: Boolean = false) {
         val children = context.assets.list(asset) ?: error("Missing fixture asset $asset")
         if (children.isEmpty()) {
             destination.parentFile?.mkdirs()
             context.assets.open(asset).use { input -> destination.outputStream().use(input::copyTo) }
+            // glibc worker/libraries/plugins are mapped as data, never exec'd.
+            if (readOnly) android.system.Os.chmod(destination.path, 0x100) // 0400
         } else {
             check(destination.mkdirs() || destination.isDirectory)
             for (name in children) {
                 require(name != "." && name != ".." && '/' !in name)
-                extract("$asset/$name", File(destination, name))
+                extract("$asset/$name", File(destination, name), readOnly)
             }
         }
     }
@@ -43,6 +45,7 @@ internal class PlanRunner(private val context: Context) {
     private fun runLocked(log: (String) -> Unit, status: (EntryResult) -> Unit): RunResult {
         val results = mutableListOf<EntryResult>()
         var total = 1 // malformed/missing plans must never produce a passing 0/0
+        var glibcTotal = 0
         var fatal: String? = null
         val runDirectory = File(context.filesDir, "harness-run")
         var temporary: File? = null
@@ -55,6 +58,7 @@ internal class PlanRunner(private val context: Context) {
             try {
                 val plan = context.assets.open("plan.json").bufferedReader().use { Plan.parse(it.readText()) }
                 total = plan.size
+                glibcTotal = plan.count { it.name.startsWith("glibc/") }
                 val native = File(context.applicationInfo.nativeLibraryDir).canonicalFile
                 write("vst-audio Android application-sandbox harness")
                 write("sdk=${Build.VERSION.SDK_INT} targetSdk=${context.applicationInfo.targetSdkVersion} abi=${Build.SUPPORTED_ABIS.joinToString()}")
@@ -64,6 +68,11 @@ internal class PlanRunner(private val context: Context) {
                 check(runDirectory.mkdirs())
                 val fixtures = File(runDirectory, "fixtures")
                 extract("fixtures", fixtures)
+                if (glibcTotal > 0) {
+                    val loader = File(native, "libvst_rtld.so").canonicalFile
+                    check(loader.parentFile == native && loader.isFile && loader.canExecute()) { "Missing APK glibc loader" }
+                    extract("glibc", File(fixtures, "glibc"), readOnly = true)
+                }
                 temporary = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "harness-").toFile()
                 for ((index, entry) in plan.withIndex()) {
                     write("START ${index + 1}/$total ${entry.name}")
@@ -74,6 +83,7 @@ internal class PlanRunner(private val context: Context) {
                     if (output.isFile) output.inputStream().use { it.copyTo(report) }
                     report.write('\n'.code)
                     write(result.line())
+                    if (entry.name == "glibc/offline") write(realtimeFactorLine(result.realtimeFactor))
                     status(result)
                     if (result.error?.startsWith("Descendant cleanup failed") == true) {
                         error("Stopping plan because cleanup could not be verified")
@@ -85,8 +95,8 @@ internal class PlanRunner(private val context: Context) {
             } finally {
                 temporary?.deleteRecursively()
             }
-            val result = RunResult(results, total, fatal, reportAvailable = true)
-            write(result.summary())
+            val result = RunResult(results, total, fatal, reportAvailable = true, glibcTotal = glibcTotal)
+            write(result.summaryLines())
             return result
         }
     }
@@ -139,6 +149,10 @@ internal class PlanRunner(private val context: Context) {
         if (exit == 0 && !timedOut && error == null && !hasExecutedTests(tail)) {
             error = "No nonempty successful libtest result; zero selected tests is not a pass"
         }
-        return EntryResult(entry.name, exit, timedOut, SystemClock.elapsedRealtime() - started, tail, error)
+        val factor = if (entry.name == "glibc/offline") readRuntimeTierRealtimeFactor(output) else null
+        if (entry.name == "glibc/offline" && factor == null && error == null && exit == 0 && !timedOut) {
+            error = "Missing RUNTIME_TIER_PROCESS_SECONDS measurement; rebuild the offline executable"
+        }
+        return EntryResult(entry.name, exit, timedOut, SystemClock.elapsedRealtime() - started, tail, error, factor)
     }
 }

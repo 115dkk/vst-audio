@@ -21,7 +21,8 @@ class PlanInstrumentation : Instrumentation() {
                     putString("result", if (entry.passed) "PASS" else "FAIL")
                     putString("details", entry.line())
                     if (!entry.passed) putString("tail", entry.tail)
-                    putString("stream", "${entry.line()}\n" + if (entry.passed) "" else "${entry.tail}\n")
+                    val measurement = if (entry.name == "glibc/offline") realtimeFactorLine(entry.realtimeFactor) + "\n" else ""
+                    putString("stream", "${entry.line()}\n" + measurement + if (entry.passed) "" else "${entry.tail}\n")
                 })
             })
         } catch (error: Throwable) {
@@ -34,8 +35,12 @@ class PlanInstrumentation : Instrumentation() {
                 putBoolean("passed", result.passed)
                 putInt("passedCount", result.passedCount)
                 putInt("total", result.total)
+                putString("glibcSummary", result.glibcSummary())
+                putBoolean("glibcPassed", result.glibcPassed)
+                putInt("glibcPassedCount", result.glibcPassedCount)
+                putInt("glibcTotal", result.glibcTotal)
                 result.fatal?.let { putString("error", it) }
-                putString("stream", (result.fatal?.let { "HARNESS ERROR $it\n" } ?: "") + result.summary() + "\n")
+                putString("stream", (result.fatal?.let { "HARNESS ERROR $it\n" } ?: "") + result.summaryLines() + "\n")
             })
         }
     }

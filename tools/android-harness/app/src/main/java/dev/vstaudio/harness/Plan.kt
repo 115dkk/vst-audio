@@ -16,7 +16,38 @@ internal object Plan {
         "runtime", "application", "features", "long_callbacks", "stress", "scheduling",
         "vst3_hardening", "vst2_hardening",
     )
-    val executables = suites.map { "libtest_$it.so" }.toSet() + "libvst_audio_worker.so"
+    val executables = suites.map { "libtest_$it.so" }.toSet() + setOf("libvst_audio_worker.so", "libvst_rtld.so")
+    private val glibcCommand = listOf(
+        "\${NATIVE}/libvst_rtld.so", "--inhibit-cache", "--library-path",
+        "\${FILES}/glibc/lib", "\${FILES}/glibc/worker",
+    )
+    private val glibcFixtures = mapOf(
+        "VST_AUDIO_TEST_VST2" to "\${FILES}/glibc/Matrix.vst3/Contents/aarch64-linux/Matrix.so",
+        "VST_AUDIO_TEST_VST3" to "\${FILES}/glibc/Matrix.vst3",
+        "VST_AUDIO_ADVANCED_VST2" to "\${FILES}/glibc/Advanced.vst3/Contents/aarch64-linux/Advanced.so",
+        "VST_AUDIO_ADVANCED_VST3" to "\${FILES}/glibc/Advanced.vst3",
+    )
+
+    fun runtimeCommand(value: String): List<String> =
+        (Json(value).read() as? List<*>)?.map { it as? String ?: error("Runtime command must contain strings") }
+            ?: error("Runtime command must be a JSON array")
+
+    private fun validateRuntime(entry: PlanEntry) {
+        if (entry.name.startsWith("glibc/")) {
+            require(entry.name in setOf("glibc/offline", "glibc/native")) { "Unknown glibc invocation" }
+            val suite = entry.name.removePrefix("glibc/")
+            require(entry.exe == "libtest_$suite.so") { "Wrong glibc test executable" }
+            val filters = if (suite == "native") listOf("runtime_tier_matrix_numeric_audio") else emptyList()
+            require(entry.args == filters + listOf("--ignored", "--nocapture", "--test-threads=1")) { "Wrong glibc test arguments" }
+            require(entry.env["VST_AUDIO_RUNTIME"] == "glibc") { "Missing glibc runtime" }
+            require(runtimeCommand(entry.env["VST_AUDIO_RUNTIME_WORKER"] ?: error("Missing glibc command")) == glibcCommand) {
+                "Only the packed glibc loader and fixed worker prefix are allowed"
+            }
+            require(glibcFixtures.all { (key, value) -> entry.env[key] == value }) { "Wrong glibc fixtures" }
+        } else {
+            require("VST_AUDIO_RUNTIME" !in entry.env && "VST_AUDIO_RUNTIME_WORKER" !in entry.env) { "Runtime command outside glibc plan" }
+        }
+    }
 
     fun blockedReason(entry: PlanEntry): String? = when (entry.exe) {
         "libtest_processes.so" -> "BLOCKED: processes uses external ps/kill and fixture /bin/sleep; Rust changes required"
@@ -51,7 +82,7 @@ internal object Plan {
             args.forEach(::validatePlaceholders)
             val timeout = obj["timeoutSeconds"] as? Long ?: error("Timeout must be an integer")
             require(timeout in 1..3600) { "Timeout must be 1..3600 seconds" }
-            PlanEntry(name, exe, args, env, timeout)
+            PlanEntry(name, exe, args, env, timeout).also(::validateRuntime)
         }
     }
 
@@ -64,6 +95,12 @@ internal object Plan {
     fun substitute(value: String, native: File, fixtures: File, temporary: File): String {
         validatePlaceholders(value)
         val paths = mapOf("NATIVE" to native.absolutePath, "FILES" to fixtures.absolutePath, "TMP" to temporary.absolutePath)
+        // These paths are also substituted inside VST_AUDIO_RUNTIME_WORKER's
+        // JSON strings. Reject JSON-special/control characters rather than
+        // permit a path to alter the fixed loader command or break its parsing.
+        require(paths.values.all { path -> path.none { it == '"' || it == '\\' || it < ' ' } }) {
+            "Paths containing quotes, backslashes or control characters are not supported"
+        }
         // One pass: a substituted path is never interpreted as another placeholder.
         return placeholder.replace(value) { paths.getValue(it.groupValues[1]) }
     }
