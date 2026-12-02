@@ -35,8 +35,8 @@ the restored state has been published, so a following `adopt_latency` /
 `vsta_blocks_info` returns it. When a parameter call returns successfully, a
 latency change the plug-in raised during that call has been published. A change
 the plug-in makes later (from its own thread, or when its processor consumes a
-queued VST3 parameter in a process call) arrives as it does today and is adopted
-at the next block boundary or the next `adopt_latency`.
+queued VST3 parameter in a process call) is reported when it happens and is
+adopted at the next block boundary or the next `adopt_latency`.
 For the asynchronous Rust controller, "returns successfully" means receiving the
 request's `HostEvent::Completed`. State restore and parameter calls send pending
 plugin events before their replies; the host publishes latency before delivering

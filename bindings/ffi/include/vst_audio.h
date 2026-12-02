@@ -333,8 +333,8 @@ void vsta_parameter_list_free(VstaParameterList *list);
  * When a parameter call returns successfully, a latency change the plug-in raised
  * during that call has been published. A change the plug-in makes later (from
  * its own thread, or when its processor consumes a queued VST3 parameter in a
- * process call) arrives as it does today and is adopted at the next block
- * boundary or the next adopt_latency / vsta_blocks_info.
+ * process call) is reported when it happens and is adopted at the next block
+ * boundary or the next vsta_blocks_info call.
  * Returns a status and sets per-thread error details on failure. The control
  * request waits up to timeout_ms and is not realtime-safe. */
 int32_t vsta_plugin_set_parameter(VstaPlugin *plugin,
@@ -369,7 +369,7 @@ void vsta_bytes_free(VstaBytes *bytes);
 /* Restores len opaque bytes into a live, exclusively accessible plugin. data
  * must remain readable for the call. When a state restore returns successfully,
  * the latency the plug-in reports for the restored state has been published, so
- * a following adopt_latency / vsta_blocks_info returns it.
+ * a following vsta_blocks_info returns it.
  * Returns a status and sets per-thread error
  * details on failure. The call allocates and waits up to timeout_ms, so it is
  * not realtime-safe. */
