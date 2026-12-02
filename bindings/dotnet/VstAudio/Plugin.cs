@@ -38,7 +38,8 @@ public sealed class Plugin : IDisposable
     public int BlockSize => checked((int)Info.BlockSize);
     /// <summary>The native sample precision of this instance.</summary>
     public SampleFormat SampleFormat => (SampleFormat)Info.SampleFormat;
-    /// <summary>The plugin's reported latency in frames, compensated during rendering.</summary>
+    /// <summary>Adopts the latest reported plugin latency in frames while this instance owns its endpoint.</summary>
+    /// <remarks>After TakeBlockProcessor, this is the load-time snapshot; use BlockProcessor.GetLatencyFrames on the endpoint's owner thread for current total latency.</remarks>
     public int Latency => checked((int)Info.Latency);
 
     /// <summary>Renders Float32 input[channel][frame], returning OutputChannels arrays of frames + tail samples.</summary>

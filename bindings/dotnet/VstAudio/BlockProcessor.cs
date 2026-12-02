@@ -36,7 +36,7 @@ public sealed class BlockProcessor : IDisposable
     /// <summary>The native sample precision fixed at endpoint creation.</summary>
     public SampleFormat SampleFormat => (SampleFormat)info.SampleFormat;
 
-    /// <summary>Gets the current total latency in frames. This is safe to call from the audio thread.</summary>
+    /// <summary>Adopts the latest reported plugin latency and returns total latency in frames. Call only on the endpoint's owner thread, between block calls.</summary>
     public int GetLatencyFrames()
     {
         unsafe

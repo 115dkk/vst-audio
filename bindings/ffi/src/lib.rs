@@ -639,6 +639,10 @@ pub unsafe extern "C" fn vsta_plugin_free(plugin: *mut VstaPlugin) {
     }
 }
 
+/// Adopts the latest reported latency while the plugin owns its endpoint. After
+/// transfer, use `vsta_blocks_info` for current latency; this returns the load-time
+/// latency snapshot instead.
+///
 /// # Safety
 /// `plugin` must be live and `out` must be exclusively writable. The plugin must
 /// not be freed or mutably accessed concurrently.
@@ -687,8 +691,9 @@ pub unsafe extern "C" fn vsta_plugin_take_blocks(
     })
 }
 
-/// Reads the current block geometry and latency. `blocks` may be used by only one
-/// thread at a time because the endpoint is not `Sync`.
+/// Adopts the latest reported latency, then reads the current block geometry and
+/// latency. This does not adopt a replacement worker or submit audio. `blocks`
+/// may be used by only one thread at a time because the endpoint is not `Sync`.
 ///
 /// # Safety
 /// `blocks` must be live and exclusively accessible, and `out` must be exclusively
@@ -704,6 +709,7 @@ pub unsafe extern "C" fn vsta_blocks_info(
         let blocks = unsafe { exclusive(blocks, "blocks")? };
         // SAFETY: The function contract grants exclusive output access.
         let out = unsafe { exclusive(out, "out")? };
+        blocks.0.adopt_latency();
         let geometry = blocks.0.geometry();
         *out = VstaBlocksInfo {
             input_channels: geometry.input_channels,
@@ -1015,6 +1021,11 @@ pub unsafe extern "C" fn vsta_parameter_list_free(list: *mut VstaParameterList) 
     }
 }
 
+/// When a parameter call returns successfully, a latency change the plug-in raised
+/// during that call has been published. A later change, including when a VST3
+/// processor consumes a queued parameter, is adopted at the next block boundary
+/// or `vsta_blocks_info` call.
+///
 /// # Safety
 /// `plugin` must be live and exclusively accessible for this call.
 #[allow(unsafe_code)]
@@ -1110,6 +1121,10 @@ pub unsafe extern "C" fn vsta_bytes_free(bytes: *mut VstaBytes) {
     }
 }
 
+/// When a state restore returns successfully, the latency the plug-in reports for
+/// the restored state has been published, so a following `vsta_blocks_info`
+/// returns it without submitting audio.
+///
 /// # Safety
 /// `plugin` must be live and exclusively accessible. `data` must point to `len`
 /// readable bytes for this call.

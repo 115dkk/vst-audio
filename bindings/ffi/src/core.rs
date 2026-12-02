@@ -6,6 +6,7 @@ use std::{
     cell::Cell,
     collections::VecDeque,
     path::{Path, PathBuf},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 use vst_audio::{
@@ -185,14 +186,14 @@ impl HostHandle {
         let started = Instant::now();
         loop {
             if let Some(mut instance) = task.try_complete()? {
-                let blocks = instance
+                let mut blocks = instance
                     .take_blocks()
                     .ok_or_else(|| Error::Failed("new instance has no block endpoint".into()))?;
                 let geometry = blocks.geometry();
-                let latency = blocks.plugin_latency_frames();
+                let latency = blocks.adopt_latency();
                 return Ok(Plugin {
                     instance,
-                    blocks: Some(blocks),
+                    blocks: Mutex::new(Some(blocks)),
                     pending: VecDeque::new(),
                     input_channels: geometry.input_channels,
                     output_channels: geometry.output_channels,
@@ -228,7 +229,10 @@ pub(crate) struct PluginInfo {
 #[derive(Debug)]
 pub(crate) struct Plugin {
     instance: Instance,
-    blocks: Option<BlockEndpoint>,
+    // vsta_plugin_info permits concurrent shared queries. Serialize its latency
+    // adoption without changing that const-pointer contract. Control-only: the
+    // realtime endpoint leaves this mutex when take_blocks transfers ownership.
+    blocks: Mutex<Option<BlockEndpoint>>,
     pending: VecDeque<HostEvent>,
     input_channels: u32,
     output_channels: u32,
@@ -254,13 +258,17 @@ impl Plugin {
             sample_format: self.sample_format,
             latency: self
                 .blocks
-                .as_ref()
-                .map_or(self.latency, BlockEndpoint::plugin_latency_frames),
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .as_mut()
+                .map_or(self.latency, BlockEndpoint::adopt_latency),
         }
     }
 
     pub(crate) fn take_blocks(&mut self) -> Result<BlockEndpoint, Error> {
         self.blocks
+            .get_mut()
+            .unwrap_or_else(|error| error.into_inner())
             .take()
             .ok_or_else(|| Error::Failed("the block endpoint has already been taken".into()))
     }
@@ -274,6 +282,8 @@ impl Plugin {
         timeout: Duration,
     ) -> Result<(), Error> {
         self.blocks
+            .get_mut()
+            .unwrap_or_else(|error| error.into_inner())
             .as_mut()
             .ok_or(Error::RealtimeOwned)?
             .render(input, frames, tail, output, timeout)
@@ -289,6 +299,8 @@ impl Plugin {
         timeout: Duration,
     ) -> Result<(), Error> {
         self.blocks
+            .get_mut()
+            .unwrap_or_else(|error| error.into_inner())
             .as_mut()
             .ok_or(Error::RealtimeOwned)?
             .render_f64(input, frames, tail, output, timeout)

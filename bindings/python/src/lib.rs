@@ -330,7 +330,7 @@ impl Plugin {
 impl Plugin {
     #[getter]
     fn latency(&mut self) -> PyResult<u32> {
-        Ok(self.session()?.blocks.plugin_latency_frames())
+        Ok(self.session()?.blocks.adopt_latency())
     }
 
     /// Render planar audio and optional silent tail, compensating reported latency.

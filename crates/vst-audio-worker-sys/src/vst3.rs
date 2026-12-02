@@ -1152,6 +1152,13 @@ impl Vst3Plugin {
                 check(result, "controller setState")?;
             }
         }
+        // Some plugins change latency on restore without restartComponent.
+        // SAFETY: main-thread query on the live processor, with processing excluded.
+        let latency = unsafe { self.shared.processor.getLatencySamples() };
+        if latency != self.info.latency {
+            self.info.latency = latency;
+            self.shared.edits.flags.fetch_or(2, Ordering::Release);
+        }
         Ok(())
     }
     pub fn open_editor(&mut self, scaling: EditorScaling) -> Result<(), PluginError> {

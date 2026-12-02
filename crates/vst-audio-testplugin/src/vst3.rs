@@ -34,6 +34,7 @@ struct Matrix {
     active: AtomicBool,
     flood_edits: bool,
     state_width: bool,
+    state_latency: bool,
     delay: UnsafeCell<Delay>,
     handler: RefCell<Option<ComPtr<IComponentHandler>>>,
     #[cfg(target_os = "linux")]
@@ -50,6 +51,7 @@ impl Matrix {
             active: AtomicBool::new(false),
             flood_edits: std::env::var_os("VST_AUDIO_TEST_EDIT_FLOOD").is_some(),
             state_width: std::env::var_os("VST_AUDIO_TEST_STATE_WIDTH").is_some(),
+            state_latency: std::env::var_os("VST_AUDIO_TEST_STATE_LATENCY").is_some(),
             delay: UnsafeCell::new(Delay {
                 samples: [[0.0; 64]; 6],
                 cursor: 0,
@@ -70,7 +72,8 @@ impl Matrix {
         let mut read = 0;
         // SAFETY: two-byte writable output and byte-count output are live for this call.
         let result = unsafe { stream.read(bytes.as_mut_ptr().cast(), 2, &mut read) };
-        if result != kResultOk || read != 2 || bytes[0] != 1 || bytes[1] > 6 {
+        let max_mode = if self.state_latency { 8 } else { 6 };
+        if result != kResultOk || read != 2 || bytes[0] != 1 || bytes[1] > max_mode {
             return kInvalidArgument;
         }
         // TD-08 opt-in state carries Width immediately after the version and mode.
@@ -231,7 +234,17 @@ impl IComponentTrait for Matrix {
     }
     unsafe fn setState(&self, state: *mut IBStream) -> tresult {
         // SAFETY: forwards SDK stream with identical synchronous lifetime contract.
-        unsafe { self.restore(state) }
+        let result = unsafe { self.restore(state) };
+        if result == kResultOk
+            && self.state_latency
+            && self.mode.load(Ordering::Relaxed) == 7
+            && let Some(handler) = self.handler.borrow().as_ref()
+        {
+            // SAFETY: retained main-thread handler; latency has already changed.
+            unsafe { handler.restartComponent(RestartFlags_::kLatencyChanged) };
+        }
+        // Mode 8 deliberately changes the report without notifying the host.
+        result
     }
     unsafe fn getState(&self, state: *mut IBStream) -> tresult {
         // SAFETY: forwards SDK stream; state uses atomics and can overlap process.
@@ -285,7 +298,11 @@ impl IAudioProcessorTrait for Matrix {
         }
     }
     unsafe fn getLatencySamples(&self) -> u32 {
-        64
+        if self.state_latency && matches!(self.mode.load(Ordering::Relaxed), 7 | 8) {
+            128
+        } else {
+            64
+        }
     }
     unsafe fn setupProcessing(&self, setup: *mut ProcessSetup) -> tresult {
         if setup.is_null() {

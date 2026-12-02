@@ -227,7 +227,10 @@ int32_t vsta_host_load(const VstaHost *host,
  * thread's last error. Deallocation is not realtime-safe. */
 void vsta_plugin_free(VstaPlugin *plugin);
 
-/* Writes information about a live plugin. out must be exclusively writable; the
+/* Writes information about a live plugin. While the plugin owns its endpoint,
+ * adopts the latest reported latency. After transferring the endpoint, use
+ * vsta_blocks_info for current latency instead of this load-time snapshot.
+ * out must be exclusively writable; the
  * plugin must not be freed or mutably accessed concurrently. Returns a status
  * and sets per-thread error details on failure. No realtime-safety guarantee is
  * made. */
@@ -240,8 +243,10 @@ int32_t vsta_plugin_info(const VstaPlugin *plugin, VstaPluginInfo *out);
  * call allocates and is not realtime-safe. */
 int32_t vsta_plugin_take_blocks(VstaPlugin *plugin, VstaBlocks **out);
 
-/* Writes the current geometry and latency of a live block endpoint. blocks may
- * be used by only one thread at a time, and out must be exclusive. Returns a
+/* Adopts the latest reported latency, then writes the current geometry and
+ * latency of a live block endpoint. Does not adopt a replacement worker or submit
+ * audio. blocks may be used by only one thread at a time, and out must be
+ * exclusive. Returns a
  * status and sets per-thread error details on failure. No realtime-safety
  * guarantee is made. */
 int32_t vsta_blocks_info(VstaBlocks *blocks, VstaBlocksInfo *out);
@@ -325,6 +330,11 @@ int32_t vsta_parameter_list_get(const VstaParameterList *list,
 void vsta_parameter_list_free(VstaParameterList *list);
 
 /* Sets a normalized parameter value on a live, exclusively accessible plugin.
+ * When a parameter call returns successfully, a latency change the plug-in raised
+ * during that call has been published. A change the plug-in makes later (from
+ * its own thread, or when its processor consumes a queued VST3 parameter in a
+ * process call) arrives as it does today and is adopted at the next block
+ * boundary or the next adopt_latency / vsta_blocks_info.
  * Returns a status and sets per-thread error details on failure. The control
  * request waits up to timeout_ms and is not realtime-safe. */
 int32_t vsta_plugin_set_parameter(VstaPlugin *plugin,
@@ -357,7 +367,10 @@ size_t vsta_bytes_len(const VstaBytes *bytes);
 void vsta_bytes_free(VstaBytes *bytes);
 
 /* Restores len opaque bytes into a live, exclusively accessible plugin. data
- * must remain readable for the call. Returns a status and sets per-thread error
+ * must remain readable for the call. When a state restore returns successfully,
+ * the latency the plug-in reports for the restored state has been published, so
+ * a following adopt_latency / vsta_blocks_info returns it.
+ * Returns a status and sets per-thread error
  * details on failure. The call allocates and waits up to timeout_ms, so it is
  * not realtime-safe. */
 int32_t vsta_plugin_restore_state(VstaPlugin *plugin,

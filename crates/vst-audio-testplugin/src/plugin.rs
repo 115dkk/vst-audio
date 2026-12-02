@@ -84,6 +84,7 @@ struct Instance {
     audio_automate: bool,
     audio_automated: AtomicBool,
     flood_edits: bool,
+    parameter_latency: bool,
     control: UnsafeCell<Control>,
     audio: UnsafeCell<Audio>,
 }
@@ -162,6 +163,7 @@ pub extern "C" fn VSTPluginMain(host: Callback) -> *mut AEffect {
         audio_automate: std::env::var_os("VST_AUDIO_TEST_AUDIO_AUTOMATE").is_some(),
         audio_automated: AtomicBool::new(false),
         flood_edits: std::env::var_os("VST_AUDIO_TEST_EDIT_FLOOD").is_some(),
+        parameter_latency: std::env::var_os("VST_AUDIO_TEST_PARAMETER_LATENCY").is_some(),
         control: UnsafeCell::new(Control {
             chunk: [0; 128],
             input: Arrangement::new(ARR_STEREO, &[1, 2]),
@@ -566,6 +568,14 @@ unsafe extern "C" fn set_parameter(effect: *mut AEffect, index: u32, value: f32)
     }
     // SAFETY: the live instance retains its immutable callback through CLOSE.
     let callback = unsafe { (*effect.cast::<Instance>()).host };
+    // SAFETY: immutable test switch is retained throughout the live instance.
+    if unsafe { (*effect.cast::<Instance>()).parameter_latency } {
+        // SAFETY: only the control thread writes/reads this header field; DSP
+        // uses copied metadata and never accesses initial_delay.
+        unsafe { (*effect).initial_delay = if value < 0.5 { 64 } else { 128 } };
+        // SAFETY: ioChanged has no pointer payload and callback belongs to this instance.
+        unsafe { callback(effect, MASTER_IO_CHANGED, 0, 0, std::ptr::null_mut(), 0.0) };
+    }
     // SAFETY: automate addresses parameter zero and carries no borrowed payload.
     unsafe { callback(effect, MASTER_AUTOMATE, 0, 0, std::ptr::null_mut(), value) };
 }
