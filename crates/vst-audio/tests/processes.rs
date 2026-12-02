@@ -24,13 +24,13 @@ fn wait_until(timeout: Duration, mut condition: impl FnMut() -> bool) -> bool {
 }
 
 fn exists(pid: u32) -> bool {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         // Zombies still have a PID. Do not count a killed but unreaped helper
         // as successful teardown.
         Path::new("/proc").join(pid.to_string()).exists()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     {
         Command::new("/bin/kill")
             .args(["-0", &pid.to_string()])
@@ -43,7 +43,11 @@ fn exists(pid: u32) -> bool {
 }
 
 fn kill(pid: u32) {
-    let _ = Command::new("/bin/kill")
+    #[cfg(target_os = "android")]
+    let kill = "/system/bin/kill";
+    #[cfg(not(target_os = "android"))]
+    let kill = "/bin/kill";
+    let _ = Command::new(kill)
         .args(["-KILL", &pid.to_string()])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -159,10 +163,10 @@ fn drop_removes_helper_after_worker_leader_exits() {
     );
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const INHERITANCE_TEST: &str = "plugin_helper_inherits_no_worker_descriptors";
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn open_descriptors(pid: u32) -> Vec<u32> {
     let mut descriptors: Vec<u32> = std::fs::read_dir(format!("/proc/{pid}/fd"))
         .expect("read helper descriptors")
@@ -182,7 +186,7 @@ fn open_descriptors(pid: u32) -> Vec<u32> {
 
 /// A plugin's helper process must not receive the worker's control pipe, shared
 /// mapping, events or parent handle (audit #11 TD-03).
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 #[ignore = "native fixtures required"]
 fn plugin_helper_inherits_no_worker_descriptors() {

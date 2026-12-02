@@ -9,7 +9,10 @@ use std::process::{Command, Stdio};
 // SAFETY: the platform loader expects a static C-ABI, no-argument function
 // pointer in this initialization section; spawn_helper has exactly that ABI.
 #[used]
-#[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
+#[cfg_attr(
+    any(target_os = "linux", target_os = "android"),
+    unsafe(link_section = ".init_array")
+)]
 #[cfg_attr(
     target_os = "macos",
     unsafe(link_section = "__DATA,__mod_init_func,mod_init_funcs")

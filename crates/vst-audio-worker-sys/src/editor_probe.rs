@@ -21,6 +21,10 @@ pub(crate) fn has_child(handle: usize) -> bool {
     // SAFETY: handle is the worker-owned parent; query does not transfer ownership.
     unsafe { GetWindow(HWND(handle as *mut _), GW_CHILD) }.is_ok_and(|child| !child.0.is_null())
 }
+#[cfg(target_os = "android")]
+pub(crate) fn has_child(_handle: usize) -> bool {
+    false
+}
 #[cfg(target_os = "macos")]
 pub(crate) fn has_child(handle: usize) -> bool {
     use objc2::msg_send;

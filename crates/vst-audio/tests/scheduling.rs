@@ -17,18 +17,18 @@ const SCHEDULING: usize = 12;
 const SCHEDULING_DETAIL_A: usize = 13;
 const SCHEDULING_DETAIL_B: usize = 14;
 const SCHEDULING_DETAIL_C: usize = 15;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(any(target_os = "linux", target_os = "android"), target_os = "macos"))]
 const NORMAL: u32 = 1;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(any(target_os = "linux", target_os = "android"), target_os = "macos"))]
 const REALTIME: u32 = 2;
 const SAMPLE_RATE: u32 = 48000;
 const QUANTUM: u32 = 128;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const FIFO_PRIORITY: u32 = vst_audio_transport_sys::runtime::FIFO_PRIORITY as u32;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const SCHED_OTHER: u32 = 0;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const SCHED_FIFO_RESET_ON_FORK: u32 = 0x4000_0001;
 
 fn paths() -> (PathBuf, PathBuf) {
@@ -180,7 +180,7 @@ fn observe(label: &str, options: &ProcessingOptions) -> Observed {
     observed
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn rtprio_soft() -> Option<u32> {
     const LABEL: &str = "Max realtime priority";
     // The worker inherits this process's resource limits.
@@ -198,7 +198,7 @@ fn rtprio_soft() -> Option<u32> {
             .unwrap_or_else(|error| panic!("soft RLIMIT_RTPRIO {soft:?}: {error}"))
     })
 }
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn has_cap_sys_nice() -> bool {
     const CAP_SYS_NICE: u32 = 23;
     let status = std::fs::read_to_string("/proc/self/status").expect("read /proc/self/status");
@@ -211,18 +211,18 @@ fn has_cap_sys_nice() -> bool {
         .unwrap_or_else(|error| panic!("CapEff {hex:?} is not hexadecimal: {error}"));
     effective & (1 << CAP_SYS_NICE) != 0
 }
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn realtime_allowed() -> bool {
     has_cap_sys_nice() || rtprio_soft() != Some(0)
 }
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn expected_priority() -> u32 {
     match rtprio_soft() {
         Some(0) | None => FIFO_PRIORITY,
         Some(n) => n.min(FIFO_PRIORITY),
     }
 }
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn platform_summary() -> String {
     format!(
         "; RLIMIT_RTPRIO soft={}, CAP_SYS_NICE={}, realtime allowed={}, expected priority={}",
@@ -232,7 +232,7 @@ fn platform_summary() -> String {
         expected_priority()
     )
 }
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn platform_summary() -> String {
     String::new()
 }
@@ -240,7 +240,7 @@ fn platform_summary() -> String {
 /// CI raises RLIMIT_RTPRIO before this test and says so; a runner that did
 /// not would otherwise pass through the "not allowed" branch unnoticed.
 fn require_realtime_if_asked() {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     if std::env::var_os("VST_AUDIO_REQUIRE_REALTIME").is_some_and(|value| value == "1") {
         assert!(
             realtime_allowed(),
@@ -261,7 +261,7 @@ fn assert_realtime(label: &str, observed: Observed) {
         observed.process_calls > 0,
         "{label}: no block processed; {observed}"
     );
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     if realtime_allowed() {
         assert_eq!(
             (observed.scheduling, observed.a, observed.b),
@@ -330,7 +330,7 @@ fn offline_processing_thread_keeps_normal_scheduling() {
         observed.process_calls > 0,
         "{label}: no block processed; {observed}"
     );
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     assert_eq!(
         (observed.scheduling, observed.a),
         (NORMAL, SCHED_OTHER),
@@ -350,6 +350,7 @@ fn offline_processing_thread_keeps_normal_scheduling() {
 
 #[test]
 #[ignore = "native fixtures required"]
+#[cfg(not(target_os = "android"))] // Android sandbox restrictions fail closed.
 fn sandboxed_realtime_processing_thread_uses_realtime_scheduling() {
     require_realtime_if_asked();
     let label = "sandboxed realtime";

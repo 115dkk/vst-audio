@@ -55,7 +55,7 @@ impl SharedRegion {
             return Err(io::Error::other("inherited mapping already opened"));
         }
         let file = crate::runtime::inherited_file(value)?;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         {
             // audit #11 TD-01: an inherited unsealed file can be truncated by its sender;
             // opening_an_unsealed_descriptor_is_refused covers that case.
@@ -148,11 +148,11 @@ impl SharedRegion {
 }
 /// Creates the file behind a new application mapping, already at its final length.
 fn backing_file(bytes: usize) -> io::Result<File> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         sealed_memfd(bytes)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     {
         let file = tempfile::tempfile()?;
         file.set_len(bytes as u64)?;
@@ -161,7 +161,7 @@ fn backing_file(bytes: usize) -> io::Result<File> {
 }
 
 /// An anonymous memory file that no descriptor holder can shrink or grow.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn sealed_memfd(bytes: usize) -> io::Result<File> {
     use std::os::fd::{FromRawFd, OwnedFd};
     // SAFETY: constant NUL-terminated name; the flags are documented memfd flags.
@@ -197,7 +197,7 @@ impl Drop for SharedRegion {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
 mod tests {
     use super::*;
 

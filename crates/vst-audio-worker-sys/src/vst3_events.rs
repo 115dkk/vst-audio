@@ -1,4 +1,6 @@
 #![allow(unsafe_code, non_snake_case)]
+// Generated VST3 char fields are signed on desktop Unix and unsigned on Android.
+#![allow(clippy::unnecessary_cast)]
 //! Preallocated VST3 event lists and sample-accurate parameter queues.
 use std::{
     cell::{Cell, RefCell, UnsafeCell},
@@ -595,13 +597,13 @@ mod tests {
             unsafe { list.addEvent(&mut event) }
         };
         // CC 7, channel pressure and program change carry an unset value2.
-        assert_eq!(send(7, 100, -1), kResultOk);
-        assert_eq!(send(128, 30, -128), kResultOk);
-        assert_eq!(send(130, 5, -1), kResultOk);
-        // A negative value that a message does use is still rejected.
-        assert_eq!(send(7, -1, 0), kInvalidArgument);
-        assert_eq!(send(129, 0, -1), kInvalidArgument);
-        assert_eq!(send(131, 60, -1), kInvalidArgument);
+        assert_eq!(send(7, 100, (-1i8) as _), kResultOk);
+        assert_eq!(send(128, 30, (-128i8) as _), kResultOk);
+        assert_eq!(send(130, 5, (-1i8) as _), kResultOk);
+        // A negative int8 bit pattern that a message uses is still rejected.
+        assert_eq!(send(7, (-1i8) as _, 0), kInvalidArgument);
+        assert_eq!(send(129, 0, (-1i8) as _), kInvalidArgument);
+        assert_eq!(send(131, 60, (-1i8) as _), kInvalidArgument);
         let mut output = EventBuffer::default();
         list.collect(&mut output);
         assert_eq!(

@@ -19,6 +19,19 @@ application or in its helper directory. A Cargo library dependency does not
 install a matching worker. Keep both at the same release: incompatible control
 protocol majors and ring layouts are rejected during startup.
 
+### Android application packaging
+
+Android applications package the worker executable as `libvst_audio_worker.so`
+in the APK's native library directory and pass that installed absolute path to
+`Host::new`. The file remains an executable ELF despite the `.so` package name.
+Do not copy it into app data and execute it there: Android blocks that for
+applications targeting API 29 or newer. The minimum supported Android API is 30.
+
+Build Android workers, fixtures, bindings and test executables with
+`-Wl,-z,max-page-size=16384`; this repository's Android Cargo target settings do
+so. Distributors must preserve 16 KiB `LOAD` segment alignment when stripping,
+rewriting or repackaging the binaries.
+
 Artifacts contain only this project's worker and license/provenance records.
 Third-party compatibility-test plugins are built in a separate temporary tree
 and never enter these ZIPs. The license inventory follows the worker's selected

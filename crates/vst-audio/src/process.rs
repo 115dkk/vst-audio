@@ -1050,31 +1050,44 @@ fn spawn(
     policy: Option<&crate::SandboxPolicy>,
     linux_editor: crate::LinuxEditor,
 ) -> Result<Spawned, StartError> {
-    let sandbox = vst_audio_transport_sys::sandbox::SandboxLaunch::new(policy, plugin)
-        .map_err(|error| StartError::new(StartErrorKind::Io, error.to_string()))?;
+    let sandbox =
+        vst_audio_transport_sys::sandbox::SandboxLaunch::new(policy, plugin).map_err(|error| {
+            StartError::new(
+                StartErrorKind::Io,
+                format!("prepare sandbox launch: {error}"),
+            )
+        })?;
     let region = Arc::new(
         SharedRegion::create(
             geometry
                 .total_bytes()
                 .map_err(|e| StartError::new(StartErrorKind::InvalidInput, format!("{e:?}")))?,
         )
-        .map_err(|error| StartError::new(StartErrorKind::Io, error.to_string()))?,
+        .map_err(|error| {
+            StartError::new(StartErrorKind::Io, format!("create shared region: {error}"))
+        })?,
     );
-    let input = Pipe::create(false)
-        .map_err(|error| StartError::new(StartErrorKind::Io, error.to_string()))?;
-    let output = Pipe::create(true)
-        .map_err(|error| StartError::new(StartErrorKind::Io, error.to_string()))?;
-    let work = Arc::new(
-        Event::create().map_err(|error| StartError::new(StartErrorKind::Io, error.to_string()))?,
-    );
-    let done = Arc::new(
-        Event::create().map_err(|error| StartError::new(StartErrorKind::Io, error.to_string()))?,
-    );
-    let ready = Arc::new(
-        Event::create().map_err(|error| StartError::new(StartErrorKind::Io, error.to_string()))?,
-    );
-    let parent = runtime::parent_handle()
-        .map_err(|error| StartError::new(StartErrorKind::Io, error.to_string()))?;
+    let input = Pipe::create(false).map_err(|error| {
+        StartError::new(StartErrorKind::Io, format!("create control input: {error}"))
+    })?;
+    let output = Pipe::create(true).map_err(|error| {
+        StartError::new(
+            StartErrorKind::Io,
+            format!("create control output: {error}"),
+        )
+    })?;
+    let work = Arc::new(Event::create().map_err(|error| {
+        StartError::new(StartErrorKind::Io, format!("create work event: {error}"))
+    })?);
+    let done = Arc::new(Event::create().map_err(|error| {
+        StartError::new(StartErrorKind::Io, format!("create done event: {error}"))
+    })?);
+    let ready = Arc::new(Event::create().map_err(|error| {
+        StartError::new(StartErrorKind::Io, format!("create ready event: {error}"))
+    })?);
+    let parent = runtime::parent_handle().map_err(|error| {
+        StartError::new(StartErrorKind::Io, format!("create parent handle: {error}"))
+    })?;
     let values = [
         input.child_value() as u64,
         output.child_value() as u64,
@@ -1106,8 +1119,9 @@ fn spawn(
     args.push(linux_editor.argument().into());
     sandbox.arguments(&mut args);
     let process = Arc::new(
-        runtime::spawn_handles(exe, &args, &values, parent, sandbox)
-            .map_err(|error| StartError::new(StartErrorKind::Io, error.to_string()))?,
+        runtime::spawn_handles(exe, &args, &values, parent, sandbox).map_err(|error| {
+            StartError::new(StartErrorKind::Io, format!("spawn worker: {error}"))
+        })?,
     );
     drop(input.child);
     drop(output.child);

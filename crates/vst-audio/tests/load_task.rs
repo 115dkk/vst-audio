@@ -39,7 +39,7 @@ fn state(format: PluginFormat, mode: u8) -> Vec<u8> {
 }
 
 fn process_exists(pid: u32) -> bool {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         std::path::Path::new("/proc").join(pid.to_string()).exists()
     }
@@ -68,11 +68,11 @@ fn process_exists(pid: u32) -> bool {
 }
 
 fn worker_pids() -> Vec<u32> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     let worker =
         std::fs::canonicalize(std::env::var_os("VST_AUDIO_WORKER").expect("worker required"))
             .expect("canonical worker path");
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         std::fs::read_dir("/proc")
             .expect("read /proc")

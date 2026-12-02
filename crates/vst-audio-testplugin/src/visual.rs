@@ -149,3 +149,19 @@ impl Drop for Canvas {
         let _ = self.0.flush();
     }
 }
+
+/// Android fixtures retain their DSP and format ABI but expose no native view.
+#[cfg(target_os = "android")]
+pub(crate) struct Canvas;
+#[cfg(target_os = "android")]
+impl Canvas {
+    pub unsafe fn attach(
+        _parent: *mut std::ffi::c_void,
+        _width: i32,
+        _height: i32,
+    ) -> Option<Self> {
+        None
+    }
+
+    pub fn resize(&self, _width: i32, _height: i32) {}
+}

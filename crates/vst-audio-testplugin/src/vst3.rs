@@ -480,6 +480,9 @@ impl IEditControllerTrait for Matrix {
         kResultOk
     }
     unsafe fn createView(&self, name: *const c_char) -> *mut IPlugView {
+        if cfg!(target_os = "android") {
+            return std::ptr::null_mut();
+        }
         if name.is_null() {
             return std::ptr::null_mut();
         }

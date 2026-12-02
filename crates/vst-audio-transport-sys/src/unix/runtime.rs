@@ -576,15 +576,12 @@ fn spawn_handles_unix(
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::inherit());
+        .stderr(Stdio::inherit())
+        .process_group(0);
     // Preparation errors matter only if close_range is unavailable in the child.
     let fallback =
         prepare_cloexec_fallback().map_err(|error| error.raw_os_error().unwrap_or(libc::EIO));
     let prepare = move || {
-        // SAFETY: async-signal-safe syscall in the fork child, before exec.
-        if unsafe { libc::setpgid(0, 0) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
         inherit_only(
             &descriptors,
             &fallback,
@@ -592,7 +589,7 @@ fn spawn_handles_unix(
             force_fallback,
         )
     };
-    // SAFETY: prepare uses only async-signal-safe syscalls and preallocated data.
+    // SAFETY: prepare uses only async-signal-safe fcntl operations and preallocated data.
     unsafe { command.pre_exec(prepare) };
     let child = command.spawn()?;
     Ok(ChildProcess {
@@ -614,7 +611,7 @@ struct CloexecFallback {
     high: Vec<i32>,
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn descriptor_limit() -> io::Result<libc::rlimit> {
     let mut limit = libc::rlimit {
         rlim_cur: 0,
@@ -627,7 +624,7 @@ fn descriptor_limit() -> io::Result<libc::rlimit> {
     Ok(limit)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn prepare_cloexec_fallback() -> io::Result<CloexecFallback> {
     // A soft limit can be raised by another thread. The hard limit covers new
     // descriptors, including std's error pipe created after this snapshot.
@@ -650,7 +647,7 @@ fn prepare_cloexec_fallback() -> io::Result<CloexecFallback> {
     Ok(CloexecFallback { end, high })
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
 fn prepare_cloexec_fallback() -> io::Result<CloexecFallback> {
     Err(io::Error::from_raw_os_error(libc::ENOTSUP))
 }
@@ -724,7 +721,13 @@ fn mark_all_cloexec() -> bool {
     result == 0
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(target_os = "android")]
+fn mark_all_cloexec() -> bool {
+    // Android app seccomp filters can kill raw close_range probes with SIGSYS.
+    false
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
 fn mark_all_cloexec() -> bool {
     false
 }
@@ -859,7 +862,7 @@ pub struct AudioPeriod {
 /// SCHED_FIFO priority requested for worker audio threads: low, so device and
 /// application callback threads (and threaded IRQs) keep precedence, while every
 /// SCHED_OTHER thread yields to it.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub const FIFO_PRIORITY: i32 = 10;
 
 /// Realtime scheduling for the calling thread, restored when dropped.
@@ -884,15 +887,15 @@ pub const FIFO_PRIORITY: i32 = 10;
 /// `Debug` shows the applied values and saved restore state.
 pub struct RealtimeAudio {
     /// Raw `sched_getscheduler` result before promotion, flags included.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     previous_policy: libc::c_int,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     previous_priority: libc::c_int,
     /// Applied SCHED_FIFO priority, or the kept inherited one.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     priority: libc::c_int,
     /// The thread was already realtime at `priority`; nothing was changed.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     inherited: bool,
     /// The calling thread's port name, owned by libpthread (no right of ours).
     #[cfg(target_os = "macos")]
@@ -913,7 +916,7 @@ pub struct RealtimeAudio {
 impl std::fmt::Debug for RealtimeAudio {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut debug = f.debug_struct("RealtimeAudio");
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         debug
             .field(
                 "policy",
@@ -966,7 +969,7 @@ fn validate_period(period: AudioPeriod) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn rtprio_soft_limit() -> io::Result<libc::rlim_t> {
     let mut limit = libc::rlimit {
         rlim_cur: 0,
@@ -982,7 +985,7 @@ fn rtprio_soft_limit() -> io::Result<libc::rlim_t> {
 /// [`FIFO_PRIORITY`], lowered to a finite non-zero soft `RLIMIT_RTPRIO` and kept in
 /// the kernel's SCHED_FIFO range. A zero limit keeps the default: the request can
 /// still succeed under CAP_SYS_NICE.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn fifo_priority(limit: libc::rlim_t) -> io::Result<libc::c_int> {
     let wanted = if limit == 0 || limit == libc::RLIM_INFINITY {
         FIFO_PRIORITY
@@ -999,7 +1002,7 @@ fn fifo_priority(limit: libc::rlim_t) -> io::Result<libc::c_int> {
     Ok(wanted.max(min).min(max))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 impl RealtimeAudio {
     /// Best effort. An error explains why the OS refused; the caller keeps
     /// processing at normal priority.
@@ -1070,7 +1073,7 @@ impl RealtimeAudio {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 impl Drop for RealtimeAudio {
     fn drop(&mut self) {
         if self.inherited {
@@ -1306,7 +1309,7 @@ impl Drop for RealtimeAudio {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
 impl RealtimeAudio {
     /// Best effort. An error explains why the OS refused; the caller keeps
     /// processing at normal priority. This target has no implementation.
@@ -1342,12 +1345,12 @@ mod realtime_tests {
 
     /// CI sets this after raising RLIMIT_RTPRIO, so a refused promotion fails
     /// instead of taking the unprivileged branch unnoticed.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn realtime_required() -> bool {
         std::env::var_os("VST_AUDIO_REQUIRE_REALTIME").is_some_and(|value| value == "1")
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn current_policy() -> (libc::c_int, libc::c_int) {
         // SAFETY: scalar-only query; pid 0 names the calling thread on Linux.
         let policy = unsafe { libc::sched_getscheduler(0) };
@@ -1361,7 +1364,7 @@ mod realtime_tests {
     }
 
     /// The documented priority rule, computed independently of `fifo_priority`.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn expected_priority() -> libc::c_int {
         let mut limit = libc::rlimit {
             rlim_cur: 0,
@@ -1383,7 +1386,7 @@ mod realtime_tests {
         wanted.clamp(min, max)
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn promote_applies_fifo_or_reports_permission() {
         std::thread::spawn(|| {
@@ -1475,7 +1478,7 @@ mod realtime_tests {
         .unwrap();
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn inherited_higher_realtime_priority_is_kept() {
         std::thread::spawn(|| {

@@ -1,4 +1,5 @@
 """Build native fixtures and run the ignored C ABI integration tests."""
+import argparse
 import os
 from pathlib import Path
 import subprocess
@@ -11,7 +12,10 @@ from fixtures import prepare
 
 
 def main():
-    worker, vst2, vst3 = prepare()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--target")
+    target = parser.parse_args().target
+    worker, vst2, vst3 = prepare(target)
     environment = dict(
         os.environ,
         VST_AUDIO_WORKER=str(worker),
@@ -22,6 +26,7 @@ def main():
         [
             "cargo",
             "test",
+            *(["--target", target] if target else []),
             "--locked",
             "--manifest-path",
             HERE / "Cargo.toml",

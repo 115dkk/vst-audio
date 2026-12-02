@@ -8,6 +8,9 @@ pub mod editor;
 #[cfg(target_os = "macos")]
 #[path = "unix/editor_macos.rs"]
 pub mod editor;
+#[cfg(target_os = "android")]
+#[path = "unix/editor_android.rs"]
+pub mod editor;
 #[cfg(windows)]
 pub mod library;
 #[cfg(unix)]
@@ -33,6 +36,10 @@ pub fn editor_platform() -> &'static std::ffi::CStr {
     {
         c"NSView"
     }
+    #[cfg(target_os = "android")]
+    {
+        c"Android"
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -56,6 +63,10 @@ pub(crate) fn native_editor_platform() -> vst_audio_protocol::EditorPlatform {
     {
         vst_audio_protocol::EditorPlatform::X11
     }
+    #[cfg(target_os = "android")]
+    {
+        unreachable!("Android workers never create editor status")
+    }
 }
 
 pub mod vst2_events;
@@ -64,3 +75,5 @@ mod vst3_events;
 
 mod editor_probe;
 mod editor_scaling;
+#[cfg(target_os = "android")]
+mod elf_android;

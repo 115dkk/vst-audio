@@ -270,8 +270,10 @@ session isolation remain outside this policy; see the platform exceptions in
 
 Windows uses owned handles, jobs, mappings and native windows. Linux uses Unix
 IPC, mappings, process supervision and X11 initially, with Wayland negotiated
-separately. macOS uses native IPC, bundles, AppKit on the main thread and a
-packaged worker app. The same IPC state machine is used on all three.
+separately. Android tier 1 uses the Unix transport and bionic plugin binaries;
+plugin editors are unsupported and sandbox requests fail closed. macOS uses
+native IPC, bundles, AppKit on the main thread and a packaged worker app. The
+same IPC state machine is used on all four.
 
 The consumer packages a matching worker executable beside their application.
 Plugin headers select a registered architecture-specific worker when no native
