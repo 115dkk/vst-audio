@@ -24,8 +24,10 @@ class PlanInstrumentation : Instrumentation() {
                     putString("stream", "${entry.line()}\n" + if (entry.passed) "" else "${entry.tail}\n")
                 })
             })
-        } catch (error: Exception) {
-            result = RunResult(emptyList(), 1, error.toString())
+        } catch (error: Throwable) {
+            // Errors too (a missing class, a failed native link): without this the
+            // run would end with the placeholder result and no reason.
+            result = RunResult(emptyList(), 1, error.stackTraceToString())
         } finally {
             finish(result.resultCode, Bundle().apply {
                 putString("summary", result.summary())
