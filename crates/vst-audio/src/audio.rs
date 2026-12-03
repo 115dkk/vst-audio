@@ -761,6 +761,53 @@ fn audio_test_rig(
 }
 
 #[cfg(test)]
+#[test]
+fn explicit_latency_adoption_only_updates_the_active_generation() {
+    let mut rig = audio_test_rig(
+        SampleFormat::F32,
+        Fallback::Silence,
+        128,
+        128,
+        4,
+        2,
+        6,
+        64,
+        512,
+        0,
+    );
+    let blocks = &mut rig.endpoint.blocks;
+    blocks.active.lane.skip();
+    let position = blocks.active.lane.next_block();
+    rig.shared.publish_runtime_latency(1, 128);
+    assert_eq!(blocks.plugin_latency_frames(), 64);
+    assert_eq!(blocks.adopt_latency(), 128);
+    assert_eq!(blocks.latency_frames(), 256);
+    assert_eq!(blocks.active.lane.next_block(), position);
+    assert_eq!(blocks.depth(), 1);
+
+    let replacement = audio_test_rig(
+        SampleFormat::F32,
+        Fallback::Silence,
+        128,
+        128,
+        4,
+        2,
+        6,
+        192,
+        512,
+        0,
+    );
+    let mut prepared = replacement.endpoint.blocks.active;
+    prepared.generation = 2;
+    rig.updates.push(prepared).unwrap();
+    rig.shared.publish_runtime_latency(2, 192);
+    assert_eq!(blocks.adopt_latency(), 128);
+    assert_eq!(blocks.generation(), 1);
+    assert_eq!(blocks.active.lane.next_block(), position);
+    assert_eq!(blocks.latency_frames(), 256);
+}
+
+#[cfg(test)]
 mod golden {
     use super::*;
     use std::{

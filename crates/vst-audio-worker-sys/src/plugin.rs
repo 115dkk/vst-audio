@@ -749,6 +749,7 @@ impl Vst2Plugin {
         &mut self,
         action: vst_audio_protocol::EditorAction,
     ) -> Result<vst_audio_protocol::EditorReply, PluginError> {
+        editor_scaling::ensure_supported()?;
         use vst_audio_protocol::{EditorAction as A, EditorReply, EditorStatus};
         #[cfg(windows)]
         if let A::Scale(scale) = action
@@ -825,6 +826,7 @@ impl Vst2Plugin {
         }))
     }
     pub fn request_editor_close(&mut self) -> Result<(), PluginError> {
+        editor_scaling::ensure_supported()?;
         if self.editor.is_some() {
             teardown_vst2_editor(
                 &self.shared,

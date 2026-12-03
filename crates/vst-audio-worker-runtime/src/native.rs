@@ -623,6 +623,15 @@ pub fn host_main(args: Args) -> Result<(), StartError> {
                             | Message::OpenEditorIn { .. }
                             | Message::CloseEditor
                     );
+                    // CloseEditor keeps its lifecycle contract: Ack precedes
+                    // EditorClosed, which consumers await after the close reply.
+                    let drain_events = !matches!(
+                        &frame.message,
+                        Message::Scan { .. }
+                            | Message::Load { .. }
+                            | Message::Shutdown
+                            | Message::CloseEditor
+                    );
                     let message = frame.message;
                     let reply: Result<Message, StartError> = (|| {
                         let message = match message {
@@ -838,6 +847,19 @@ pub fn host_main(args: Args) -> Result<(), StartError> {
                         }
                         Ok(reply)
                     })();
+                    // Publish synchronous plugin notifications before the command reply.
+                    // Do not idle here: later UI/audio work retains its asynchronous timing.
+                    if drain_events
+                        && let Some(plugin) = plugin.as_mut()
+                        && forward_notifications(
+                            &mut output,
+                            plugin.take_events(),
+                            &mut reported_latency,
+                        )?
+                    {
+                        failed = true;
+                        break;
+                    }
                     let scan = matches!(&reply, Ok(Message::Classes { .. }));
                     let fault = reply.is_err() && !recoverable;
                     let message = reply.unwrap_or_else(|error| {

@@ -407,6 +407,107 @@ fn exercise_fixture(path_variable: &str, format: i32) {
 }
 
 #[test]
+#[allow(unsafe_code)]
+fn runtime_worker_registration_validates_arrays_and_constants() {
+    assert_eq!(vsta_abi_version(), 3);
+    let worker = b"native-worker";
+    let host = new_host(worker);
+    let program = b"launcher";
+    let first = b"--library-path";
+    let second = b"runtime";
+    let prefix = [
+        VstaUtf8 {
+            data: first.as_ptr(),
+            len: first.len(),
+        },
+        VstaUtf8 {
+            data: second.as_ptr(),
+            len: second.len(),
+        },
+    ];
+    let key = b"CHECK";
+    let value = b"present";
+    let remove = b"REMOVE";
+    let environment = [
+        VstaEnvPair {
+            key: key.as_ptr(),
+            key_len: key.len(),
+            value: value.as_ptr(),
+            value_len: value.len(),
+        },
+        VstaEnvPair {
+            key: remove.as_ptr(),
+            key_len: remove.len(),
+            value: ptr::null(),
+            value_len: 0,
+        },
+    ];
+    assert_eq!(
+        // SAFETY: Every pointer refers to the corresponding live test buffer.
+        unsafe {
+            vsta_host_add_runtime_worker(
+                host,
+                VSTA_RUNTIME_LINUX_GLIBC,
+                VSTA_ARCHITECTURE_AARCH64,
+                program.as_ptr(),
+                program.len(),
+                prefix.as_ptr(),
+                prefix.len(),
+                environment.as_ptr(),
+                environment.len(),
+            )
+        },
+        VSTA_OK,
+        "{}",
+        last_error(false)
+    );
+    assert_eq!(
+        // SAFETY: The live host and program buffer satisfy the contract; the runtime is invalid.
+        unsafe {
+            vsta_host_add_runtime_worker(
+                host,
+                u32::MAX,
+                VSTA_ARCHITECTURE_X86_64,
+                program.as_ptr(),
+                program.len(),
+                ptr::null(),
+                0,
+                ptr::null(),
+                0,
+            )
+        },
+        VSTA_INVALID_ARGUMENT
+    );
+    assert_eq!(last_error(false), "invalid plugin runtime");
+    let bad = VstaEnvPair {
+        key: key.as_ptr(),
+        key_len: key.len(),
+        value: ptr::null(),
+        value_len: 1,
+    };
+    assert_eq!(
+        // SAFETY: The outer buffers are valid; the deliberately invalid null value is diagnosed.
+        unsafe {
+            vsta_host_add_runtime_worker(
+                host,
+                VSTA_RUNTIME_WINDOWS,
+                VSTA_ARCHITECTURE_X86_64,
+                program.as_ptr(),
+                program.len(),
+                ptr::null(),
+                0,
+                &bad,
+                1,
+            )
+        },
+        VSTA_INVALID_ARGUMENT
+    );
+    assert!(last_error(false).contains("null with nonzero length"));
+    // SAFETY: `host` is live and freed exactly once.
+    unsafe { vsta_host_free(host) };
+}
+
+#[test]
 #[ignore = "native worker and VST2 fixture required"]
 fn vst2_abi_round_trip() {
     exercise_fixture("VST_AUDIO_TEST_VST2", 1);
@@ -422,7 +523,7 @@ fn vst3_abi_round_trip() {
 #[ignore = "native worker and fixture paths required"]
 #[allow(unsafe_code)]
 fn invalid_arguments_start_error_and_short_copy() {
-    assert_eq!(vsta_abi_version(), 2);
+    assert_eq!(vsta_abi_version(), 3);
     assert_eq!(
         // SAFETY: The ABI explicitly accepts null pointers and reports an invalid argument.
         unsafe { vsta_plugin_info(ptr::null(), ptr::null_mut()) },

@@ -25,6 +25,24 @@ the next power of two at or above callback depth plus one; an explicit value
 must be one of 2, 4, 8 or 16 and at least that large. A `BlockEndpoint` can
 restart at any depth from 1 through `slots - 1`.
 
+The active worker's reported latency is adopted at a block call or at an explicit
+`BlockEndpoint::adopt_latency` / C `vsta_blocks_info` call. Explicit latency
+adoption does not submit audio, restart the lane or adopt a replacement worker.
+The Rust latency getters remain pure reads of the last adopted value.
+
+When a state restore returns successfully, the latency the plug-in reports for
+the restored state has been published, so a following `adopt_latency` /
+`vsta_blocks_info` returns it. When a parameter call returns successfully, a
+latency change the plug-in raised during that call has been published. A change
+the plug-in makes later (from its own thread, or when its processor consumes a
+queued VST3 parameter in a process call) is reported when it happens and is
+adopted at the next block boundary or the next `adopt_latency`.
+For the asynchronous Rust controller, "returns successfully" means receiving the
+request's `HostEvent::Completed`. State restore and parameter calls send pending
+plugin events before their replies; the host publishes latency before delivering
+the later completion. `CloseEditor` retains its existing lifecycle order: its
+completion precedes `EditorClosed`.
+
 Consequences: `BlockEndpoint` reports `depth * quantum + plugin latency`.
 `AudioEndpoint` retains its extra reblocking quantum and reports
 `(depth + 1) * quantum + plugin latency`. Miss concealment belongs only to the

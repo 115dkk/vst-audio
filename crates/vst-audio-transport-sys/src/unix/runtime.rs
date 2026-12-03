@@ -22,6 +22,34 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
+/// Blocks SIGPIPE on the current thread without changing its process-wide
+/// disposition. Call at the start of a library-owned pipe writer thread and keep
+/// that thread's mask for its whole lifetime. A write to a closed pipe then
+/// returns EPIPE; a thread-directed pending SIGPIPE dies with this thread.
+/// Do not use this on a caller-owned thread: this function does not restore its mask.
+pub fn block_sigpipe_for_current_thread() -> io::Result<()> {
+    let mut signals = std::mem::MaybeUninit::<libc::sigset_t>::zeroed();
+    // SAFETY: sigemptyset initializes the writable storage for one signal set.
+    if unsafe { libc::sigemptyset(signals.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: sigemptyset succeeded and initialized the signal set.
+    let mut signals = unsafe { signals.assume_init() };
+    // SAFETY: initialized signal set and a valid signal number.
+    if unsafe { libc::sigaddset(&mut signals, libc::SIGPIPE) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a readable initialized set; only the current thread's mask changes.
+    // No previous mask is requested because this thread will never restore it.
+    let result = unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &signals, std::ptr::null_mut()) };
+    if result == 0 {
+        Ok(())
+    } else {
+        // pthread_sigmask returns the error number rather than setting errno.
+        Err(io::Error::from_raw_os_error(result))
+    }
+}
+
 pub fn suppress_error_dialogs() {
     let limit = libc::rlimit {
         rlim_cur: 0,
@@ -253,14 +281,16 @@ fn selected_descriptors(values: &[u64]) -> Vec<libc::c_int> {
 #[cfg(target_os = "macos")]
 fn spawn_handles_macos(
     exe: &Path,
+    prefix_args: &[OsString],
+    environment: &[(OsString, Option<OsString>)],
     args: &[OsString],
     values: &[u64],
     parent: ParentHandle,
     sandbox: crate::sandbox::SandboxLaunch,
 ) -> io::Result<ChildProcess> {
-    let mut argv_strings = Vec::with_capacity(args.len() + 1);
+    let mut argv_strings = Vec::with_capacity(prefix_args.len() + args.len() + 1);
     argv_strings.push(cstring(exe.as_os_str().as_bytes(), "executable path")?);
-    for arg in args {
+    for arg in prefix_args.iter().chain(args) {
         argv_strings.push(cstring(arg.as_bytes(), "argument")?);
     }
     let mut argv = argv_strings
@@ -269,16 +299,23 @@ fn spawn_handles_macos(
         .collect::<Vec<_>>();
     argv.push(ptr::null_mut());
 
+    let mut child_environment = std::env::vars_os().collect::<Vec<_>>();
+    for (key, value) in environment {
+        child_environment.retain(|(existing, _)| existing != key);
+        if let Some(value) = value {
+            child_environment.push((key.clone(), value.clone()));
+        }
+    }
+    if let Some(temporary) = sandbox.temporary() {
+        child_environment
+            .retain(|(key, _)| !["TMPDIR", "TMP", "TEMP"].iter().any(|name| key == name));
+        child_environment.extend(
+            ["TMPDIR", "TMP", "TEMP"]
+                .map(|key| (OsString::from(key), temporary.as_os_str().to_owned())),
+        );
+    }
     let mut environment_strings = Vec::new();
-    let temporary = sandbox.temporary();
-    for (key, value) in std::env::vars_os()
-        .filter(|(key, _)| {
-            temporary.is_none() || !["TMPDIR", "TMP", "TEMP"].iter().any(|name| key == name)
-        })
-        .chain(temporary.into_iter().flat_map(|path| {
-            ["TMPDIR", "TMP", "TEMP"].map(|key| (OsString::from(key), path.as_os_str().to_owned()))
-        }))
-    {
+    for (key, value) in child_environment {
         let mut entry = key.as_bytes().to_vec();
         entry.push(b'=');
         entry.extend_from_slice(value.as_bytes());
@@ -522,6 +559,8 @@ pub struct ChildProcess {
 
 pub fn spawn_handles(
     exe: &Path,
+    prefix_args: &[OsString],
+    environment: &[(OsString, Option<OsString>)],
     args: &[OsString],
     values: &[u64],
     parent: ParentHandle,
@@ -529,12 +568,14 @@ pub fn spawn_handles(
 ) -> io::Result<ChildProcess> {
     #[cfg(target_os = "macos")]
     {
-        spawn_handles_macos(exe, args, values, parent, sandbox)
+        spawn_handles_macos(exe, prefix_args, environment, args, values, parent, sandbox)
     }
     #[cfg(not(target_os = "macos"))]
     {
         spawn_handles_unix(
             exe,
+            prefix_args,
+            environment,
             args,
             values,
             parent,
@@ -546,8 +587,11 @@ pub fn spawn_handles(
 }
 
 #[cfg(not(target_os = "macos"))]
+#[allow(clippy::too_many_arguments)]
 fn spawn_handles_unix(
     exe: &Path,
+    prefix_args: &[OsString],
+    environment: &[(OsString, Option<OsString>)],
     args: &[OsString],
     values: &[u64],
     parent: ParentHandle,
@@ -563,6 +607,14 @@ fn spawn_handles_unix(
         }
     }
     let mut command = Command::new(exe);
+    command.args(prefix_args);
+    for (key, value) in environment {
+        if let Some(value) = value {
+            command.env(key, value);
+        } else {
+            command.env_remove(key);
+        }
+    }
     // A compositor-provided socket descriptor is not among the selected
     // descriptors, so its number must not reach the worker as WAYLAND_SOCKET:
     // libwayland would otherwise claim whichever descriptor has that number.
@@ -576,15 +628,12 @@ fn spawn_handles_unix(
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::inherit());
+        .stderr(Stdio::inherit())
+        .process_group(0);
     // Preparation errors matter only if close_range is unavailable in the child.
     let fallback =
         prepare_cloexec_fallback().map_err(|error| error.raw_os_error().unwrap_or(libc::EIO));
     let prepare = move || {
-        // SAFETY: async-signal-safe syscall in the fork child, before exec.
-        if unsafe { libc::setpgid(0, 0) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
         inherit_only(
             &descriptors,
             &fallback,
@@ -592,7 +641,7 @@ fn spawn_handles_unix(
             force_fallback,
         )
     };
-    // SAFETY: prepare uses only async-signal-safe syscalls and preallocated data.
+    // SAFETY: prepare uses only async-signal-safe fcntl operations and preallocated data.
     unsafe { command.pre_exec(prepare) };
     let child = command.spawn()?;
     Ok(ChildProcess {
@@ -614,7 +663,7 @@ struct CloexecFallback {
     high: Vec<i32>,
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn descriptor_limit() -> io::Result<libc::rlimit> {
     let mut limit = libc::rlimit {
         rlim_cur: 0,
@@ -627,7 +676,7 @@ fn descriptor_limit() -> io::Result<libc::rlimit> {
     Ok(limit)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn prepare_cloexec_fallback() -> io::Result<CloexecFallback> {
     // A soft limit can be raised by another thread. The hard limit covers new
     // descriptors, including std's error pipe created after this snapshot.
@@ -650,7 +699,7 @@ fn prepare_cloexec_fallback() -> io::Result<CloexecFallback> {
     Ok(CloexecFallback { end, high })
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
 fn prepare_cloexec_fallback() -> io::Result<CloexecFallback> {
     Err(io::Error::from_raw_os_error(libc::ENOTSUP))
 }
@@ -724,7 +773,13 @@ fn mark_all_cloexec() -> bool {
     result == 0
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(target_os = "android")]
+fn mark_all_cloexec() -> bool {
+    // Android app seccomp filters can kill raw close_range probes with SIGSYS.
+    false
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
 fn mark_all_cloexec() -> bool {
     false
 }
@@ -859,7 +914,7 @@ pub struct AudioPeriod {
 /// SCHED_FIFO priority requested for worker audio threads: low, so device and
 /// application callback threads (and threaded IRQs) keep precedence, while every
 /// SCHED_OTHER thread yields to it.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub const FIFO_PRIORITY: i32 = 10;
 
 /// Realtime scheduling for the calling thread, restored when dropped.
@@ -884,15 +939,15 @@ pub const FIFO_PRIORITY: i32 = 10;
 /// `Debug` shows the applied values and saved restore state.
 pub struct RealtimeAudio {
     /// Raw `sched_getscheduler` result before promotion, flags included.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     previous_policy: libc::c_int,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     previous_priority: libc::c_int,
     /// Applied SCHED_FIFO priority, or the kept inherited one.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     priority: libc::c_int,
     /// The thread was already realtime at `priority`; nothing was changed.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     inherited: bool,
     /// The calling thread's port name, owned by libpthread (no right of ours).
     #[cfg(target_os = "macos")]
@@ -913,7 +968,7 @@ pub struct RealtimeAudio {
 impl std::fmt::Debug for RealtimeAudio {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut debug = f.debug_struct("RealtimeAudio");
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         debug
             .field(
                 "policy",
@@ -966,7 +1021,7 @@ fn validate_period(period: AudioPeriod) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn rtprio_soft_limit() -> io::Result<libc::rlim_t> {
     let mut limit = libc::rlimit {
         rlim_cur: 0,
@@ -982,7 +1037,7 @@ fn rtprio_soft_limit() -> io::Result<libc::rlim_t> {
 /// [`FIFO_PRIORITY`], lowered to a finite non-zero soft `RLIMIT_RTPRIO` and kept in
 /// the kernel's SCHED_FIFO range. A zero limit keeps the default: the request can
 /// still succeed under CAP_SYS_NICE.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn fifo_priority(limit: libc::rlim_t) -> io::Result<libc::c_int> {
     let wanted = if limit == 0 || limit == libc::RLIM_INFINITY {
         FIFO_PRIORITY
@@ -999,7 +1054,7 @@ fn fifo_priority(limit: libc::rlim_t) -> io::Result<libc::c_int> {
     Ok(wanted.max(min).min(max))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 impl RealtimeAudio {
     /// Best effort. An error explains why the OS refused; the caller keeps
     /// processing at normal priority.
@@ -1070,7 +1125,7 @@ impl RealtimeAudio {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 impl Drop for RealtimeAudio {
     fn drop(&mut self) {
         if self.inherited {
@@ -1306,7 +1361,7 @@ impl Drop for RealtimeAudio {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
 impl RealtimeAudio {
     /// Best effort. An error explains why the OS refused; the caller keeps
     /// processing at normal priority. This target has no implementation.
@@ -1342,12 +1397,12 @@ mod realtime_tests {
 
     /// CI sets this after raising RLIMIT_RTPRIO, so a refused promotion fails
     /// instead of taking the unprivileged branch unnoticed.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn realtime_required() -> bool {
         std::env::var_os("VST_AUDIO_REQUIRE_REALTIME").is_some_and(|value| value == "1")
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn current_policy() -> (libc::c_int, libc::c_int) {
         // SAFETY: scalar-only query; pid 0 names the calling thread on Linux.
         let policy = unsafe { libc::sched_getscheduler(0) };
@@ -1361,7 +1416,7 @@ mod realtime_tests {
     }
 
     /// The documented priority rule, computed independently of `fifo_priority`.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn expected_priority() -> libc::c_int {
         let mut limit = libc::rlimit {
             rlim_cur: 0,
@@ -1383,7 +1438,7 @@ mod realtime_tests {
         wanted.clamp(min, max)
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn promote_applies_fifo_or_reports_permission() {
         std::thread::spawn(|| {
@@ -1475,7 +1530,7 @@ mod realtime_tests {
         .unwrap();
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn inherited_higher_realtime_priority_is_kept() {
         std::thread::spawn(|| {
@@ -1697,6 +1752,37 @@ mod realtime_tests {
     }
 }
 
+#[cfg(test)]
+mod sigpipe_tests {
+    use super::*;
+
+    fn blocked() -> bool {
+        // Initialize even the words a platform's signal-mask query may leave unused.
+        let mut mask = std::mem::MaybeUninit::<libc::sigset_t>::zeroed();
+        // SAFETY: null input only queries the mask into writable signal-set storage.
+        let result = unsafe {
+            libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), mask.as_mut_ptr())
+        };
+        assert_eq!(result, 0);
+        // SAFETY: the successful query initialized mask.
+        let mask = unsafe { mask.assume_init() };
+        // SAFETY: initialized readable signal set and valid signal number.
+        unsafe { libc::sigismember(&mask, libc::SIGPIPE) == 1 }
+    }
+
+    #[test]
+    fn sigpipe_is_blocked_only_on_the_owned_writer_thread() {
+        let caller_mask = blocked();
+        std::thread::spawn(|| {
+            block_sigpipe_for_current_thread().unwrap();
+            assert!(blocked());
+        })
+        .join()
+        .unwrap();
+        assert_eq!(blocked(), caller_mask);
+    }
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
@@ -1707,6 +1793,8 @@ mod tests {
         let args: Vec<OsString> = ["-c", script].map(OsString::from).into();
         let child = spawn_handles(
             Path::new("/bin/sh"),
+            &[],
+            &[],
             &args,
             values,
             parent_handle().unwrap(),
@@ -1715,6 +1803,37 @@ mod tests {
         .unwrap();
         assert!(child.wait(Duration::from_secs(10)), "shell did not exit");
         child.exit_code().unwrap().unwrap()
+    }
+
+    #[test]
+    fn prefix_arguments_and_environment_reach_the_supervised_process() {
+        let sandbox = crate::sandbox::SandboxLaunch::new(None, Path::new("/bin/sh")).unwrap();
+        let prefix = [
+            OsString::from("-c"),
+            OsString::from(
+                "test \"$VST_AUDIO_LAUNCH_CHECK\" = present && test \"$1\" = worker-arg && test -z \"${HOME+x}\" && exit 23",
+            ),
+            OsString::from("launcher"),
+        ];
+        let environment = [
+            (
+                OsString::from("VST_AUDIO_LAUNCH_CHECK"),
+                Some(OsString::from("present")),
+            ),
+            (OsString::from("HOME"), None),
+        ];
+        let child = spawn_handles(
+            Path::new("/bin/sh"),
+            &prefix,
+            &environment,
+            &[OsString::from("worker-arg")],
+            &[],
+            parent_handle().unwrap(),
+            sandbox,
+        )
+        .unwrap();
+        assert!(child.wait(Duration::from_secs(10)), "launcher did not exit");
+        assert_eq!(child.exit_code().unwrap(), Some(23));
     }
 
     #[test]
@@ -1727,6 +1846,8 @@ mod tests {
         let temporary = sandbox.temporary().unwrap().to_owned();
         let mut child = spawn_handles(
             Path::new("/bin/sleep"),
+            &[],
+            &[],
             &[OsString::from("1")],
             &[],
             parent_handle().unwrap(),
@@ -1801,6 +1922,8 @@ mod tests {
         let args = [OsString::from("-c"), OsString::from("exit 0")];
         let child = spawn_handles(
             Path::new("/bin/sh"),
+            &[],
+            &[],
             &args,
             &[],
             parent_handle().unwrap(),
@@ -1892,6 +2015,8 @@ mod tests {
             let sandbox = crate::sandbox::SandboxLaunch::new(None, Path::new("/bin/sh")).unwrap();
             let child = spawn_handles_unix(
                 Path::new("/bin/sh"),
+                &[],
+                &[],
                 &[OsString::from("-c"), OsString::from(script)],
                 &[selected.child_value() as u64],
                 parent_handle().unwrap(),

@@ -1,5 +1,8 @@
 //! Application-side process proxy. Never calls a plugin ABI.
-use crate::watch::{ControlWatch, elapsed_ms};
+use crate::{
+    WorkerCommand,
+    watch::{ControlWatch, elapsed_ms},
+};
 use std::{
     ffi::OsString,
     io::{Read, Write},
@@ -127,6 +130,16 @@ impl Transport {
             }
         });
         thread::spawn(move || {
+            #[cfg(unix)]
+            if let Err(error) = runtime::block_sigpipe_for_current_thread() {
+                let _ = failed.send(TransportFailure {
+                    operation: "block SIGPIPE",
+                    reason: error.to_string(),
+                });
+                drop(rx);
+                writer_queue.store(0, Ordering::Release);
+                return;
+            }
             while let Ok(frame) = rx.recv() {
                 match write_frame(&mut output, &frame) {
                     Ok(()) => {
@@ -751,6 +764,24 @@ impl PluginProcess {
         options: &ProcessingOptions,
         state: Option<&[u8]>,
     ) -> Result<Started, StartError> {
+        Self::start_configured_command(
+            &WorkerCommand::from(exe),
+            plugin,
+            format,
+            class,
+            options,
+            state,
+        )
+    }
+
+    pub(crate) fn start_configured_command(
+        command: &WorkerCommand,
+        plugin: &Path,
+        format: PluginFormat,
+        class: Option<[u8; 16]>,
+        options: &ProcessingOptions,
+        state: Option<&[u8]>,
+    ) -> Result<Started, StartError> {
         // Refuse a state SetState could never carry before starting a worker for it
         // (audit #11 TD-69), as set_state and RestoreState already do.
         if state.is_some_and(|state| state.len() > vst_audio_protocol::MAX_STATE_BODY_BYTES) {
@@ -784,7 +815,7 @@ impl PluginProcess {
                 .ok_or_else(|| StartError::new(StartErrorKind::InvalidInput, "invalid rate"))?,
         };
         let (process, transport, region, work, done, ready) = spawn(
-            exe,
+            command,
             plugin,
             maximum,
             options.cancel.clone(),
@@ -951,10 +982,25 @@ impl PluginProcess {
         path: &Path,
         format: PluginFormat,
     ) -> Result<Vec<ClassInfo>, StartError> {
-        Self::scan_sandboxed(exe, path, format, None)
+        Self::scan_command(&WorkerCommand::from(exe), path, format)
+    }
+    pub(crate) fn scan_command(
+        command: &WorkerCommand,
+        path: &Path,
+        format: PluginFormat,
+    ) -> Result<Vec<ClassInfo>, StartError> {
+        Self::scan_sandboxed_command(command, path, format, None)
     }
     pub fn scan_sandboxed(
         exe: &Path,
+        path: &Path,
+        format: PluginFormat,
+        policy: Option<&crate::SandboxPolicy>,
+    ) -> Result<Vec<ClassInfo>, StartError> {
+        Self::scan_sandboxed_command(&WorkerCommand::from(exe), path, format, policy)
+    }
+    pub(crate) fn scan_sandboxed_command(
+        command: &WorkerCommand,
         path: &Path,
         format: PluginFormat,
         policy: Option<&crate::SandboxPolicy>,
@@ -980,8 +1026,14 @@ impl PluginProcess {
             sample_rate: 48000,
             latency_bound_frames: 96000,
         };
-        let (process, transport, ..) =
-            spawn(exe, path, geometry, None, policy, crate::LinuxEditor::Auto)?;
+        let (process, transport, ..) = spawn(
+            command,
+            path,
+            geometry,
+            None,
+            policy,
+            crate::LinuxEditor::Auto,
+        )?;
         sandbox_report(&transport, policy)?;
         if transport.response(0, Duration::from_secs(5))?.message != Message::hello() {
             return Err(StartError::new(StartErrorKind::Protocol, "expected Hello"));
@@ -1043,38 +1095,51 @@ fn sandbox_report(
         .transpose()
 }
 fn spawn(
-    exe: &Path,
+    command: &WorkerCommand,
     plugin: &Path,
     geometry: Geometry,
     cancel: Option<Arc<AtomicBool>>,
     policy: Option<&crate::SandboxPolicy>,
     linux_editor: crate::LinuxEditor,
 ) -> Result<Spawned, StartError> {
-    let sandbox = vst_audio_transport_sys::sandbox::SandboxLaunch::new(policy, plugin)
-        .map_err(|error| StartError::new(StartErrorKind::Io, error.to_string()))?;
+    let sandbox =
+        vst_audio_transport_sys::sandbox::SandboxLaunch::new(policy, plugin).map_err(|error| {
+            StartError::new(
+                StartErrorKind::Io,
+                format!("prepare sandbox launch: {error}"),
+            )
+        })?;
     let region = Arc::new(
         SharedRegion::create(
             geometry
                 .total_bytes()
                 .map_err(|e| StartError::new(StartErrorKind::InvalidInput, format!("{e:?}")))?,
         )
-        .map_err(|error| StartError::new(StartErrorKind::Io, error.to_string()))?,
+        .map_err(|error| {
+            StartError::new(StartErrorKind::Io, format!("create shared region: {error}"))
+        })?,
     );
-    let input = Pipe::create(false)
-        .map_err(|error| StartError::new(StartErrorKind::Io, error.to_string()))?;
-    let output = Pipe::create(true)
-        .map_err(|error| StartError::new(StartErrorKind::Io, error.to_string()))?;
-    let work = Arc::new(
-        Event::create().map_err(|error| StartError::new(StartErrorKind::Io, error.to_string()))?,
-    );
-    let done = Arc::new(
-        Event::create().map_err(|error| StartError::new(StartErrorKind::Io, error.to_string()))?,
-    );
-    let ready = Arc::new(
-        Event::create().map_err(|error| StartError::new(StartErrorKind::Io, error.to_string()))?,
-    );
-    let parent = runtime::parent_handle()
-        .map_err(|error| StartError::new(StartErrorKind::Io, error.to_string()))?;
+    let input = Pipe::create(false).map_err(|error| {
+        StartError::new(StartErrorKind::Io, format!("create control input: {error}"))
+    })?;
+    let output = Pipe::create(true).map_err(|error| {
+        StartError::new(
+            StartErrorKind::Io,
+            format!("create control output: {error}"),
+        )
+    })?;
+    let work = Arc::new(Event::create().map_err(|error| {
+        StartError::new(StartErrorKind::Io, format!("create work event: {error}"))
+    })?);
+    let done = Arc::new(Event::create().map_err(|error| {
+        StartError::new(StartErrorKind::Io, format!("create done event: {error}"))
+    })?);
+    let ready = Arc::new(Event::create().map_err(|error| {
+        StartError::new(StartErrorKind::Io, format!("create ready event: {error}"))
+    })?);
+    let parent = runtime::parent_handle().map_err(|error| {
+        StartError::new(StartErrorKind::Io, format!("create parent handle: {error}"))
+    })?;
     let values = [
         input.child_value() as u64,
         output.child_value() as u64,
@@ -1106,8 +1171,16 @@ fn spawn(
     args.push(linux_editor.argument().into());
     sandbox.arguments(&mut args);
     let process = Arc::new(
-        runtime::spawn_handles(exe, &args, &values, parent, sandbox)
-            .map_err(|error| StartError::new(StartErrorKind::Io, error.to_string()))?,
+        runtime::spawn_handles(
+            command.program(),
+            command.prefix(),
+            command.environment(),
+            &args,
+            &values,
+            parent,
+            sandbox,
+        )
+        .map_err(|error| StartError::new(StartErrorKind::Io, format!("spawn worker: {error}")))?,
     );
     drop(input.child);
     drop(output.child);
@@ -1176,6 +1249,8 @@ mod tests {
         let process = Arc::new(
             runtime::spawn_handles(
                 Path::new("/bin/sh"),
+                &[],
+                &[],
                 &["-c".into(), "exec sleep 60".into()],
                 &[],
                 parent,

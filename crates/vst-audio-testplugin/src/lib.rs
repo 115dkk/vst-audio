@@ -1,7 +1,7 @@
 #![deny(unsafe_code)]
 
 //! Test-only stereo to 5.1 matrix plugin. Never ship this library.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 mod helper;
 mod plugin;
 mod probe;

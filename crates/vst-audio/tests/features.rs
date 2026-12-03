@@ -20,6 +20,7 @@ fn host() -> Host {
 
 #[test]
 #[ignore = "native fixtures and display required"]
+#[cfg(not(target_os = "android"))] // The queued edits originate from the plugin editor.
 fn restore_state_discards_queued_and_deferred_vst3_edits() {
     const MODE: &str = "VST_AUDIO_TEST_STATE_WIDTH";
     if std::env::var_os(MODE).is_none() {

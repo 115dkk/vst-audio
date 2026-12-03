@@ -7,7 +7,9 @@ use vst_audio::{
     AudioStatus, Command, Configuration, ControlEvent, Host, HostEvent, PluginDescriptor,
     PluginFormat, PluginProcess, RecoveryPolicy, Started,
 };
-use vst_audio_protocol::{EditorAction, Message};
+#[cfg(not(target_os = "android"))]
+use vst_audio_protocol::EditorAction;
+use vst_audio_protocol::Message;
 use vst_audio_ring::{Publish, Wait};
 fn paths() -> (PathBuf, PathBuf) {
     (
@@ -278,6 +280,7 @@ fn automatic_recovery_replaces_worker_after_structural_fault() {
 
 #[test]
 #[ignore = "native fixtures required"]
+#[cfg(not(target_os = "android"))] // Android workers do not host plugin editors.
 fn editor_resize_and_idle_do_not_stop_audio() {
     let mut resized = start(13);
     resized.control.open_editor().unwrap();
@@ -611,6 +614,7 @@ fn bad_parameter_getter_does_not_replace_recovery_checkpoint() {
 
 #[test]
 #[ignore = "native fixtures required"]
+#[cfg(not(target_os = "android"))] // Android workers do not host plugin editors.
 fn resize_reaches_application_floating_and_embedded() {
     use vst_audio::{Command, Configuration, Host, HostEvent, PluginDescriptor};
     for format in [PluginFormat::Vst2, PluginFormat::Vst3] {

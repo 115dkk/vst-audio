@@ -114,7 +114,17 @@ impl BlockEndpoint {
         Ok(())
     }
 
-    /// The active worker's reported plugin latency.
+    /// Adopts the plug-in latency the active worker last reported, as the next
+    /// block call would, and returns it. Realtime-safe.
+    pub fn adopt_latency(&mut self) -> u32 {
+        if let Some(latency) = self.shared.runtime_latency(self.active.generation) {
+            self.active.latency = latency;
+        }
+        self.active.latency
+    }
+
+    /// The active worker's reported plugin latency, last adopted at a block call
+    /// or by [`Self::adopt_latency`]. This getter does not adopt updates.
     pub fn plugin_latency_frames(&self) -> u32 {
         self.active.latency
     }
@@ -495,9 +505,7 @@ impl BlockEndpoint {
     }
 
     pub(crate) fn adopt(&mut self) -> bool {
-        if let Some(latency) = self.shared.runtime_latency(self.active.generation) {
-            self.active.latency = latency;
-        }
+        self.adopt_latency();
 
         // Never release the last Arc or a heap buffer on this thread.
         if self.retired.is_full() || self.shared.stop.load(Ordering::Acquire) {
@@ -514,9 +522,7 @@ impl BlockEndpoint {
             .lane
             .restart(self.depth)
             .expect("replacement geometry was validated");
-        if let Some(latency) = self.shared.runtime_latency(self.active.generation) {
-            self.active.latency = latency;
-        }
+        self.adopt_latency();
         self.shared
             .applied_generation
             .store(self.active.generation, Ordering::Release);

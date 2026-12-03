@@ -2,10 +2,21 @@
 use crate::{editor::EditorWindow, plugin::PluginError};
 use vst_audio_protocol::{EditorScaling, ParentWindow};
 
+pub(crate) fn ensure_supported() -> Result<(), PluginError> {
+    if cfg!(target_os = "android") {
+        Err(PluginError(
+            "plugin editors are not supported on Android".into(),
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 pub(crate) fn validate(
     mode: EditorScaling,
     parent: Option<ParentWindow>,
 ) -> Result<(), PluginError> {
+    ensure_supported()?;
     if mode == EditorScaling::Stretch && !cfg!(target_os = "macos") && !stretches(parent) {
         return Err(PluginError(STRETCH_UNAVAILABLE.into()));
     }

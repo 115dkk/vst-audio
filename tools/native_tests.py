@@ -1,16 +1,26 @@
 """Build public fixtures, then exercise real worker processes. No external secrets."""
+import argparse
 import os
 from pathlib import Path
 import subprocess
 from fixtures import prepare, advanced_paths
 
 ROOT = Path(__file__).resolve().parents[1]
+PARSER = argparse.ArgumentParser()
+PARSER.add_argument("--target")
+OPTIONS = PARSER.parse_args()
+TARGET = OPTIONS.target
+
 
 def run(*args, env=None):
+    args = list(args)
+    if TARGET and args[:2] == ["cargo", "test"]:
+        args[2:2] = ["--target", TARGET]
     subprocess.run(args, cwd=ROOT, env=env, check=True)
 
-worker, fixture, vst3 = prepare()
-advanced_vst2,advanced_vst3=advanced_paths()
+
+worker, fixture, vst3 = prepare(TARGET)
+advanced_vst2,advanced_vst3=advanced_paths(TARGET)
 env = dict(os.environ, VST_AUDIO_WORKER=str(worker),
            VST_AUDIO_ADVANCED_VST2=str(advanced_vst2), VST_AUDIO_ADVANCED_VST3=str(advanced_vst3),
            VST_AUDIO_TEST_VST2=str(fixture), VST_AUDIO_TEST_VST3=str(vst3))
@@ -49,8 +59,11 @@ run("cargo", "test", "--locked", "-p", "vst-audio", "--test", "long_callbacks", 
 run("cargo", "test", "--locked", "-p", "vst-audio", "--test", "stress", "--", "--ignored", "--nocapture", "--test-threads=1", env=env)
 run("cargo", "test", "--locked", "-p", "vst-audio", "--test", "scheduling", "--", "--ignored", "--nocapture", "--test-threads=1", env=env)
 
-run("cargo", "test", "--locked", "-p", "vst-audio", "--test", "embedding",
-    "--", "--ignored", "--nocapture", "--test-threads=1", env=env)
+if TARGET and "android" in TARGET:
+    print("skipped embedding: Android workers do not host plugin editors")
+else:
+    run("cargo", "test", "--locked", "-p", "vst-audio", "--test", "embedding",
+        "--", "--ignored", "--nocapture", "--test-threads=1", env=env)
 
 run("cargo", "test", "--locked", "-p", "vst-audio", "--test", "vst3_hardening",
     "--", "--ignored", "--nocapture", "--test-threads=1", env=env)
@@ -69,23 +82,28 @@ for count in (1024, 1025):
         "--", "--ignored", "--nocapture", "--test-threads=1",
         env=dict(env, VST_AUDIO_TEST_SHELL="1", VST_AUDIO_TEST_SHELL_CHILDREN=str(count)))
 
-# Reserve a loopback probe port and let the Rust test own the listener. A separate
-# environment keeps probe inputs out of unrelated worker tests.
-import socket
-import tempfile
-with tempfile.TemporaryDirectory(prefix="vst-audio-probe-") as directory:
-    with socket.socket() as reservation:
-        reservation.bind(("127.0.0.1", 0))
-        port = reservation.getsockname()[1]
-    probe_env = dict(env, VST_AUDIO_PROBE_PORT=str(port),
-                     VST_AUDIO_PROBE_FILE=str(Path(directory) / "probe.txt"))
-    if os.name == "nt" and os.environ.get("GITHUB_ACTIONS"):
-        # Disposable CI runner only: let the network-allowed AppContainer reach the
-        # loopback probe, as an administrator would for a local licence service.
-        run("CheckNetIsolation.exe", "LoopbackExempt", "-a", "-n=vst-audio.worker.network")
-        probe_env["VST_AUDIO_LOOPBACK_EXEMPT"] = "1"
-    run("cargo", "test", "--locked", "-p", "vst-audio", "--test", "sandbox",
-        "--", "--ignored", "--nocapture", "--test-threads=1", env=probe_env)
+# Android's package sandbox cannot be strengthened by this optional desktop
+# policy. Its unit test checks the documented fail-closed result instead.
+if TARGET and "android" in TARGET:
+    print("skipped sandbox probes: Android sandbox restrictions fail closed")
+else:
+    # Reserve a loopback probe port and let the Rust test own the listener. A
+    # separate environment keeps probe inputs out of unrelated worker tests.
+    import socket
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="vst-audio-probe-") as directory:
+        with socket.socket() as reservation:
+            reservation.bind(("127.0.0.1", 0))
+            port = reservation.getsockname()[1]
+        probe_env = dict(env, VST_AUDIO_PROBE_PORT=str(port),
+                         VST_AUDIO_PROBE_FILE=str(Path(directory) / "probe.txt"))
+        if os.name == "nt" and os.environ.get("GITHUB_ACTIONS"):
+            # Disposable CI runner only: let the network-allowed AppContainer reach the
+            # loopback probe, as an administrator would for a local licence service.
+            run("CheckNetIsolation.exe", "LoopbackExempt", "-a", "-n=vst-audio.worker.network")
+            probe_env["VST_AUDIO_LOOPBACK_EXEMPT"] = "1"
+        run("cargo", "test", "--locked", "-p", "vst-audio", "--test", "sandbox",
+            "--", "--ignored", "--nocapture", "--test-threads=1", env=probe_env)
 
 # Encode only our public fixture captures. No third-party pixels or binaries.
 import struct

@@ -24,6 +24,8 @@ impl Library {
         }
         let name = CString::new(path.as_os_str().as_bytes())
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in module path"))?;
+        #[cfg(target_os = "android")]
+        crate::elf_android::ensure_bionic(path)?;
         #[cfg(target_os = "macos")]
         if path.is_dir() {
             return Self::load_bundle(&name);

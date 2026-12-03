@@ -60,8 +60,11 @@ not a gapless streaming callback. Plugin state is retained between calls.
 Use a fresh instance for independent renders that require fresh DSP state.
 
 `Plugin.latency` reports the plugin's latency in frames, excluding the pipeline.
-The endpoint refreshes this value at block boundaries. Latency is sampled at the
-first block of each render; plugins that change latency during a render are not
+Reading the property adopts the latest reported latency without processing audio;
+the endpoint also adopts it at block boundaries. After a successful state restore,
+it reports the latency for that state. A parameter call publishes changes raised
+during the call, but changes made later by the processor remain asynchronous.
+Latency is sampled at the first block of each render; plugins that change latency during a render are not
 supported for sample-accurate alignment. Use a plugin only on its creating thread.
 
 ## GUI applications

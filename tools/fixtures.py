@@ -50,6 +50,8 @@ def target_platform(target=None):
         return "win32"
     if "apple-darwin" in target:
         return "darwin"
+    if "android" in target:
+        return "android"
     if "linux" in target:
         return "linux"
     raise ValueError(f"unsupported fixture target: {target}")
@@ -63,6 +65,8 @@ def bundle_folder(target=None):
             "i686-unknown-linux-gnu": "i386-linux",
             "x86_64-unknown-linux-gnu": "x86_64-linux",
             "aarch64-unknown-linux-gnu": "aarch64-linux",
+            "aarch64-linux-android": "aarch64-android",
+            "x86_64-linux-android": "x86_64-android",
         }[target]
     if sys.platform == "win32":
         return "x86_64-win"

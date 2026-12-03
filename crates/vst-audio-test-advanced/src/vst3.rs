@@ -297,9 +297,9 @@ impl IAudioProcessorTrait for Matrix {
                         echo.r#type = 65535;
                         echo.__field0.midiCCOut = LegacyMIDICCOutEvent {
                             controlNumber: 131,
-                            channel: pressure.channel as i8,
-                            value: pressure.pitch as i8,
-                            value2: (pressure.pressure * 127.0).round() as i8,
+                            channel: pressure.channel as c_char,
+                            value: pressure.pitch as c_char,
+                            value2: (pressure.pressure * 127.0).round() as c_char,
                         };
                     }
                     // SAFETY: copied event and any data payload remain readable until this callback returns.
@@ -515,6 +515,9 @@ impl IEditControllerTrait for Matrix {
         kResultOk
     }
     unsafe fn createView(&self, name: *const c_char) -> *mut IPlugView {
+        if cfg!(target_os = "android") {
+            return std::ptr::null_mut();
+        }
         if name.is_null() {
             return std::ptr::null_mut();
         }

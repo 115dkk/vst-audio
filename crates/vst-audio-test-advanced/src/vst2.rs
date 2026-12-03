@@ -33,7 +33,13 @@ pub extern "C" fn VSTPluginMain(host: Callback) -> *mut AEffect {
             num_params: 1,
             num_inputs: 0,
             num_outputs: 2,
-            flags: HAS_EDITOR | REPLACING | PROGRAM_CHUNKS | (1 << 12),
+            flags: if cfg!(target_os = "android") {
+                0
+            } else {
+                HAS_EDITOR
+            } | REPLACING
+                | PROGRAM_CHUNKS
+                | (1 << 12),
             initial_delay: 0,
             unique_id: i32::from_be_bytes(*b"SSTP"),
             version: 1,

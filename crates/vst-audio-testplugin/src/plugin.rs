@@ -53,15 +53,15 @@ mod observation {
     // elsewhere (Windows and other OSes leave all four at 0).
     /// Scheduling of the latest `process` call's thread: 0 unobserved (Windows,
     /// other OSes, or a failed macOS query), 1 normal, 2 realtime.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     pub const SCHEDULING: usize = 12;
     /// Linux: raw `sched_getscheduler` result, including SCHED_RESET_ON_FORK.
     /// macOS: time-constraint period in ns, or the failing `kern_return_t`
     /// while SCHEDULING stays 0.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     pub const SCHEDULING_DETAIL_A: usize = 13;
     /// Linux: `sched_getparam` priority. macOS: computation in ns.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     pub const SCHEDULING_DETAIL_B: usize = 14;
     /// macOS: constraint in ns. Linux leaves it at 0.
     #[cfg(target_os = "macos")]
@@ -84,6 +84,7 @@ struct Instance {
     audio_automate: bool,
     audio_automated: AtomicBool,
     flood_edits: bool,
+    parameter_latency: bool,
     control: UnsafeCell<Control>,
     audio: UnsafeCell<Audio>,
 }
@@ -125,7 +126,12 @@ pub extern "C" fn VSTPluginMain(host: Callback) -> *mut AEffect {
             num_params: 1,
             num_inputs: 2,
             num_outputs: if open_counts { 2 } else { 6 },
-            flags: HAS_EDITOR | REPLACING | if no_chunks { 0 } else { PROGRAM_CHUNKS },
+            flags: if cfg!(target_os = "android") {
+                0
+            } else {
+                HAS_EDITOR
+            } | REPLACING
+                | if no_chunks { 0 } else { PROGRAM_CHUNKS },
             initial_delay: 64,
             unique_id: if child != 0 {
                 child
@@ -157,6 +163,7 @@ pub extern "C" fn VSTPluginMain(host: Callback) -> *mut AEffect {
         audio_automate: std::env::var_os("VST_AUDIO_TEST_AUDIO_AUTOMATE").is_some(),
         audio_automated: AtomicBool::new(false),
         flood_edits: std::env::var_os("VST_AUDIO_TEST_EDIT_FLOOD").is_some(),
+        parameter_latency: std::env::var_os("VST_AUDIO_TEST_PARAMETER_LATENCY").is_some(),
         control: UnsafeCell::new(Control {
             chunk: [0; 128],
             input: Arrangement::new(ARR_STEREO, &[1, 2]),
@@ -561,6 +568,14 @@ unsafe extern "C" fn set_parameter(effect: *mut AEffect, index: u32, value: f32)
     }
     // SAFETY: the live instance retains its immutable callback through CLOSE.
     let callback = unsafe { (*effect.cast::<Instance>()).host };
+    // SAFETY: immutable test switch is retained throughout the live instance.
+    if unsafe { (*effect.cast::<Instance>()).parameter_latency } {
+        // SAFETY: only the control thread writes/reads this header field; DSP
+        // uses copied metadata and never accesses initial_delay.
+        unsafe { (*effect).initial_delay = if value < 0.5 { 64 } else { 128 } };
+        // SAFETY: ioChanged has no pointer payload and callback belongs to this instance.
+        unsafe { callback(effect, MASTER_IO_CHANGED, 0, 0, std::ptr::null_mut(), 0.0) };
+    }
     // SAFETY: automate addresses parameter zero and carries no borrowed payload.
     unsafe { callback(effect, MASTER_AUTOMATE, 0, 0, std::ptr::null_mut(), value) };
 }
@@ -581,7 +596,7 @@ unsafe extern "C" fn get_parameter(effect: *mut AEffect, index: u32) -> f32 {
 /// Records the calling thread's scheduling class on the audio path: two
 /// syscalls into stack locals, no allocation and no locks. SCHEDULING is stored
 /// last with Release so a reader that sees it also sees its details.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn observe_scheduling(observations: &[AtomicU32; observation::COUNT]) {
     // SAFETY: pid 0 names the calling thread; the call takes no pointers.
     let raw = unsafe { libc::sched_getscheduler(0) };
@@ -664,7 +679,7 @@ fn timebase() -> (u32, u32) {
     }
 }
 /// Windows (MMCSS) and other OSes leave SCHEDULING at 0, "unobserved".
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
 fn observe_scheduling(_observations: &[AtomicU32; observation::COUNT]) {}
 unsafe extern "C" fn process(
     effect: *mut AEffect,

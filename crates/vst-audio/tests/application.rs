@@ -116,6 +116,7 @@ fn hang_is_detected_without_gui_polling_and_drop_stops_worker() {
 
 #[test]
 #[ignore = "native fixtures and display required"]
+#[cfg(not(target_os = "android"))] // Android workers do not host plugin editors.
 fn gui_contract_is_only_requests_and_events() {
     let task = host().spawn_async(
         descriptor(PluginFormat::Vst3),
@@ -154,6 +155,7 @@ fn gui_contract_is_only_requests_and_events() {
 
 #[test]
 #[ignore = "native fixtures and display required"]
+#[cfg(not(target_os = "android"))] // Android workers do not host plugin editors.
 fn editor_reports_plugin_parameter_gesture_in_order() {
     for format in [PluginFormat::Vst2, PluginFormat::Vst3] {
         let instance = host()
@@ -224,6 +226,7 @@ fn audio_thread_automate_is_reported_without_allocating() {
 
 #[test]
 #[ignore = "native fixtures and display required"]
+#[cfg(not(target_os = "android"))] // The fixture flood originates from its editor.
 fn parameter_edit_overflow_keeps_latest_value_and_reports_refresh() {
     for format in [PluginFormat::Vst2, PluginFormat::Vst3] {
         let mut instance = host()
@@ -710,6 +713,7 @@ fn cancellation_interrupts_a_hung_state_restore() {
 
 #[test]
 #[ignore = "native fixtures and display required"]
+#[cfg(not(target_os = "android"))] // Android workers do not host plugin editors.
 fn editor_visibility_focus_scaling_errors_and_pixels_roundtrip() {
     use vst_audio::EditorAction as A;
     for format in [PluginFormat::Vst2, PluginFormat::Vst3] {

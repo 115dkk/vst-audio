@@ -115,15 +115,19 @@ fn binary(path: &Path) -> Result<PathBuf, PluginError> {
         let architectures = ["x86_64-linux"];
         #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
         let architectures = ["aarch64-linux"];
+        #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+        let architectures = ["aarch64-android", "aarch64-linux"];
+        #[cfg(all(target_os = "android", target_arch = "x86_64"))]
+        let architectures = ["x86_64-android", "x86_64-linux"];
         #[cfg(windows)]
         let filename = name.to_os_string();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         let filename = Path::new(name).with_extension("so").into_os_string();
-        architectures
+        let binary = architectures
             .iter()
             .map(|arch| path.join("Contents").join(arch).join(&filename))
-            .find(|file| file.is_file())
-            .ok_or_else(|| PluginError("VST3 bundle has no binary for this architecture".into()))
+            .find(|file| file.is_file());
+        binary.ok_or_else(|| PluginError("VST3 bundle has no binary for this architecture".into()))
     }
 }
 impl Vst3Module {
@@ -131,7 +135,7 @@ impl Vst3Module {
         let library = Library::load(&binary(path)?).map_err(|e| PluginError(e.to_string()))?;
         #[cfg(windows)]
         let exit_name = c"ExitDll";
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         let exit_name = c"ModuleExit";
         #[cfg(target_os = "macos")]
         let exit_name = c"bundleExit";
@@ -155,7 +159,7 @@ impl Vst3Module {
         }
         #[cfg(unix)]
         {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             let entry_name = c"ModuleEntry";
             #[cfg(target_os = "macos")]
             let entry_name = c"bundleEntry";
@@ -1148,6 +1152,13 @@ impl Vst3Plugin {
                 check(result, "controller setState")?;
             }
         }
+        // Some plugins change latency on restore without restartComponent.
+        // SAFETY: main-thread query on the live processor, with processing excluded.
+        let latency = unsafe { self.shared.processor.getLatencySamples() };
+        if latency != self.info.latency {
+            self.info.latency = latency;
+            self.shared.edits.flags.fetch_or(2, Ordering::Release);
+        }
         Ok(())
     }
     pub fn open_editor(&mut self, scaling: EditorScaling) -> Result<(), PluginError> {
@@ -1375,7 +1386,7 @@ impl Vst3Plugin {
                 } else {
                     EditorWindow::open(&self.info.class.name, width, height)
                 }
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "android"))]
                 {
                     EditorWindow::open(&self.info.class.name, width, height)
                 }
@@ -1487,6 +1498,7 @@ impl Vst3Plugin {
         &mut self,
         action: vst_audio_protocol::EditorAction,
     ) -> Result<vst_audio_protocol::EditorReply, PluginError> {
+        editor_scaling::ensure_supported()?;
         use vst_audio_protocol::{EditorAction as A, EditorReply, EditorStatus};
         #[cfg(windows)]
         if let A::Scale(scale) = action
@@ -1676,6 +1688,7 @@ impl Vst3Plugin {
         }))
     }
     pub fn request_editor_close(&mut self) -> Result<(), PluginError> {
+        editor_scaling::ensure_supported()?;
         #[cfg(target_os = "linux")]
         if self.hidden_wayland.take().is_some() {
             self.closed_editor = true;

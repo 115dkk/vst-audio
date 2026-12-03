@@ -6,12 +6,16 @@ mod core;
 use crate::core::{Error, HostHandle, Plugin};
 use std::{
     cell::RefCell,
+    ffi::OsString,
     panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
     ptr,
     time::Duration,
 };
-use vst_audio::{BlockEndpoint, BlockStatus, ClassInfo, Parameter, SampleFormat};
+use vst_audio::{
+    Architecture, BlockEndpoint, BlockStatus, ClassInfo, Parameter, PluginRuntime, SampleFormat,
+    WorkerCommand,
+};
 
 pub const VSTA_OK: i32 = 0;
 pub const VSTA_INVALID_ARGUMENT: i32 = 1;
@@ -24,6 +28,39 @@ pub const VSTA_PANIC: i32 = 6;
 pub const VSTA_BLOCK_DELIVERED: i32 = 0;
 pub const VSTA_BLOCK_MISSED: i32 = 1;
 pub const VSTA_BLOCK_INVALID_BUFFER: i32 = 2;
+
+pub const VSTA_PLUGIN_FORMAT_AUTO: i32 = 0;
+pub const VSTA_PLUGIN_FORMAT_VST2: i32 = 1;
+pub const VSTA_PLUGIN_FORMAT_VST3: i32 = 2;
+
+pub const VSTA_SAMPLE_FORMAT_F32: i32 = 0;
+pub const VSTA_SAMPLE_FORMAT_F64: i32 = 1;
+
+pub const VSTA_RUNTIME_NATIVE: u32 = 0;
+pub const VSTA_RUNTIME_LINUX_GLIBC: u32 = 1;
+pub const VSTA_RUNTIME_WINDOWS: u32 = 2;
+
+pub const VSTA_ARCHITECTURE_X86: u32 = 0;
+pub const VSTA_ARCHITECTURE_X86_64: u32 = 1;
+pub const VSTA_ARCHITECTURE_AARCH64: u32 = 2;
+
+/// A borrowed UTF-8 byte string used in ABI arrays.
+#[derive(Clone, Copy, Debug)]
+#[repr(C)]
+pub struct VstaUtf8 {
+    pub data: *const u8,
+    pub len: usize,
+}
+
+/// An environment change. A null `value` with `value_len == 0` removes `key`.
+#[derive(Clone, Copy, Debug)]
+#[repr(C)]
+pub struct VstaEnvPair {
+    pub key: *const u8,
+    pub key_len: usize,
+    pub value: *const u8,
+    pub value_len: usize,
+}
 
 #[derive(Debug)]
 struct LastError {
@@ -240,8 +277,8 @@ unsafe fn class_id(pointer: *const u8) -> Result<Option<[u8; 16]>, Error> {
 
 fn sample_format_value(format: SampleFormat) -> i32 {
     match format {
-        SampleFormat::F32 => 0,
-        SampleFormat::F64 => 1,
+        SampleFormat::F32 => VSTA_SAMPLE_FORMAT_F32,
+        SampleFormat::F64 => VSTA_SAMPLE_FORMAT_F64,
     }
 }
 
@@ -286,7 +323,7 @@ unsafe fn last_error_copy(buffer: *mut u8, capacity: usize, kind: bool) -> usize
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn vsta_abi_version() -> u32 {
-    match catch_unwind(|| 2) {
+    match catch_unwind(|| 3) {
         Ok(version) => version,
         Err(payload) => report_panic(payload) as u32,
     }
@@ -336,6 +373,97 @@ pub unsafe extern "C" fn vsta_host_new(
         // SAFETY: The function's safety contract grants exclusive output access.
         let out = unsafe { exclusive(out, "out")? };
         *out = Box::into_raw(Box::new(VstaHost(HostHandle::new(PathBuf::from(worker)))));
+        Ok(())
+    })
+}
+
+fn plugin_runtime_value(value: u32) -> Result<PluginRuntime, Error> {
+    match value {
+        VSTA_RUNTIME_NATIVE => Ok(PluginRuntime::Native),
+        VSTA_RUNTIME_LINUX_GLIBC => Ok(PluginRuntime::LinuxGlibc),
+        VSTA_RUNTIME_WINDOWS => Ok(PluginRuntime::Windows),
+        _ => Err(invalid("invalid plugin runtime")),
+    }
+}
+
+fn architecture_value(value: u32) -> Result<Architecture, Error> {
+    match value {
+        VSTA_ARCHITECTURE_X86 => Ok(Architecture::X86),
+        VSTA_ARCHITECTURE_X86_64 => Ok(Architecture::X86_64),
+        VSTA_ARCHITECTURE_AARCH64 => Ok(Architecture::Aarch64),
+        _ => Err(invalid("invalid worker architecture")),
+    }
+}
+
+/// Adds or replaces a runtime/architecture worker command.
+///
+/// # Safety
+/// `host` must be a live, exclusively accessible handle. `program` must point to
+/// `program_len` readable bytes. `prefix_args` and `env_pairs` must point to their
+/// declared numbers of initialized entries; every nested pointer must provide its
+/// declared number of readable bytes. A null environment value with zero length
+/// removes that key.
+#[allow(clippy::too_many_arguments, unsafe_code)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vsta_host_add_runtime_worker(
+    host: *mut VstaHost,
+    runtime: u32,
+    architecture: u32,
+    program: *const u8,
+    program_len: usize,
+    prefix_args: *const VstaUtf8,
+    prefix_args_len: usize,
+    env_pairs: *const VstaEnvPair,
+    env_pairs_len: usize,
+) -> i32 {
+    status_call(|| {
+        // SAFETY: The function contract grants exclusive access to the host.
+        let host = unsafe { exclusive(host, "host")? };
+        // SAFETY: The function contract provides the program bytes.
+        let program = unsafe { utf8(program, program_len, "program")? };
+        if program.is_empty() {
+            return Err(invalid("program is empty"));
+        }
+        // SAFETY: The function contract provides the outer prefix array.
+        let prefix_args = unsafe { input_slice(prefix_args, prefix_args_len, "prefix_args")? };
+        // SAFETY: The function contract provides the outer environment array.
+        let env_pairs = unsafe { input_slice(env_pairs, env_pairs_len, "env_pairs")? };
+        let mut worker = WorkerCommand::new(PathBuf::from(program));
+        for (index, arg) in prefix_args.iter().enumerate() {
+            // SAFETY: The function contract covers every nested argument pointer.
+            let arg = unsafe { utf8(arg.data, arg.len, &format!("prefix_args[{index}]"))? };
+            worker = worker.prefix_arg(OsString::from(arg));
+        }
+        for (index, pair) in env_pairs.iter().enumerate() {
+            // SAFETY: The function contract covers every nested key pointer.
+            let key = unsafe { utf8(pair.key, pair.key_len, &format!("env_pairs[{index}].key"))? };
+            if key.is_empty() || key.contains('=') || key.contains('\0') {
+                return Err(invalid(format!("env_pairs[{index}].key is invalid")));
+            }
+            if pair.value.is_null() {
+                if pair.value_len != 0 {
+                    return Err(invalid(format!(
+                        "env_pairs[{index}].value is null with nonzero length"
+                    )));
+                }
+                worker = worker.env_remove(OsString::from(key));
+            } else {
+                // SAFETY: The function contract covers every non-null nested value pointer.
+                let value = unsafe {
+                    utf8(
+                        pair.value,
+                        pair.value_len,
+                        &format!("env_pairs[{index}].value"),
+                    )?
+                };
+                worker = worker.env(OsString::from(key), OsString::from(value));
+            }
+        }
+        host.0.add_runtime_worker(
+            plugin_runtime_value(runtime)?,
+            architecture_value(architecture)?,
+            worker,
+        );
         Ok(())
     })
 }
@@ -511,6 +639,10 @@ pub unsafe extern "C" fn vsta_plugin_free(plugin: *mut VstaPlugin) {
     }
 }
 
+/// Adopts the latest reported latency while the plugin owns its endpoint. After
+/// transfer, use `vsta_blocks_info` for current latency; this returns the load-time
+/// latency snapshot instead.
+///
 /// # Safety
 /// `plugin` must be live and `out` must be exclusively writable. The plugin must
 /// not be freed or mutably accessed concurrently.
@@ -559,8 +691,9 @@ pub unsafe extern "C" fn vsta_plugin_take_blocks(
     })
 }
 
-/// Reads the current block geometry and latency. `blocks` may be used by only one
-/// thread at a time because the endpoint is not `Sync`.
+/// Adopts the latest reported latency, then reads the current block geometry and
+/// latency. This does not adopt a replacement worker or submit audio. `blocks`
+/// may be used by only one thread at a time because the endpoint is not `Sync`.
 ///
 /// # Safety
 /// `blocks` must be live and exclusively accessible, and `out` must be exclusively
@@ -576,6 +709,7 @@ pub unsafe extern "C" fn vsta_blocks_info(
         let blocks = unsafe { exclusive(blocks, "blocks")? };
         // SAFETY: The function contract grants exclusive output access.
         let out = unsafe { exclusive(out, "out")? };
+        blocks.0.adopt_latency();
         let geometry = blocks.0.geometry();
         *out = VstaBlocksInfo {
             input_channels: geometry.input_channels,
@@ -887,6 +1021,11 @@ pub unsafe extern "C" fn vsta_parameter_list_free(list: *mut VstaParameterList) 
     }
 }
 
+/// When a parameter call returns successfully, a latency change the plug-in raised
+/// during that call has been published. A later change, including when a VST3
+/// processor consumes a queued parameter, is adopted at the next block boundary
+/// or `vsta_blocks_info` call.
+///
 /// # Safety
 /// `plugin` must be live and exclusively accessible for this call.
 #[allow(unsafe_code)]
@@ -982,6 +1121,10 @@ pub unsafe extern "C" fn vsta_bytes_free(bytes: *mut VstaBytes) {
     }
 }
 
+/// When a state restore returns successfully, the latency the plug-in reports for
+/// the restored state has been published, so a following `vsta_blocks_info`
+/// returns it without submitting audio.
+///
 /// # Safety
 /// `plugin` must be live and exclusively accessible. `data` must point to `len`
 /// readable bytes for this call.

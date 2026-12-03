@@ -9,6 +9,9 @@ use std::{
 };
 
 #[cfg(unix)]
+use vst_audio_transport_sys::test_support::{ProcessState, process_state};
+
+#[cfg(unix)]
 const HELPER_PID_FILE: &str = "VST_AUDIO_PARENT_DEATH_PID_FILE";
 
 #[cfg(unix)]
@@ -77,11 +80,8 @@ fn worker_exits_after_parent_process_dies() {
         .expect("parse worker PID");
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let alive = Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .status()
-            .is_ok_and(|status| status.success());
-        if !alive {
+        let state = process_state(pid).expect("probe worker with kill(pid, 0)");
+        if state == ProcessState::Missing {
             break;
         }
         assert!(

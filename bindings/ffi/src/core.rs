@@ -1,13 +1,18 @@
+use crate::{
+    VSTA_PLUGIN_FORMAT_AUTO, VSTA_PLUGIN_FORMAT_VST2, VSTA_PLUGIN_FORMAT_VST3,
+    VSTA_SAMPLE_FORMAT_F32, VSTA_SAMPLE_FORMAT_F64,
+};
 use std::{
     cell::Cell,
     collections::VecDeque,
     path::{Path, PathBuf},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 use vst_audio::{
-    BlockEndpoint, ClassInfo, Command, Configuration, Host, HostEvent, Instance, Parameter,
-    PluginDescriptor, PluginFormat, RenderError, RequestId, SampleFormat, SandboxPolicy,
-    StartError, StartErrorKind,
+    Architecture, BlockEndpoint, ClassInfo, Command, Configuration, Host, HostEvent, Instance,
+    Parameter, PluginDescriptor, PluginFormat, PluginRuntime, RenderError, RequestId, SampleFormat,
+    SandboxPolicy, StartError, StartErrorKind, WorkerCommand,
 };
 
 #[derive(Debug)]
@@ -85,9 +90,9 @@ fn render_error_kind(error: RenderError) -> &'static str {
 
 pub(crate) fn plugin_format(path: &Path, format: i32) -> Result<PluginFormat, Error> {
     match format {
-        1 => Ok(PluginFormat::Vst2),
-        2 => Ok(PluginFormat::Vst3),
-        0 => match path
+        VSTA_PLUGIN_FORMAT_VST2 => Ok(PluginFormat::Vst2),
+        VSTA_PLUGIN_FORMAT_VST3 => Ok(PluginFormat::Vst3),
+        VSTA_PLUGIN_FORMAT_AUTO => match path
             .extension()
             .and_then(|extension| extension.to_str())
             .map(str::to_ascii_lowercase)
@@ -105,8 +110,8 @@ pub(crate) fn plugin_format(path: &Path, format: i32) -> Result<PluginFormat, Er
 
 pub(crate) fn sample_format(value: i32) -> Result<SampleFormat, Error> {
     match value {
-        0 => Ok(SampleFormat::F32),
-        1 => Ok(SampleFormat::F64),
+        VSTA_SAMPLE_FORMAT_F32 => Ok(SampleFormat::F32),
+        VSTA_SAMPLE_FORMAT_F64 => Ok(SampleFormat::F64),
         _ => Err(Error::invalid("invalid sample format")),
     }
 }
@@ -121,6 +126,18 @@ impl HostHandle {
         Self {
             host: Host::new(worker),
         }
+    }
+
+    pub(crate) fn add_runtime_worker(
+        &mut self,
+        runtime: PluginRuntime,
+        architecture: Architecture,
+        worker: WorkerCommand,
+    ) {
+        self.host = self
+            .host
+            .clone()
+            .with_runtime_worker(runtime, architecture, worker);
     }
 
     pub(crate) fn scan(
@@ -169,14 +186,14 @@ impl HostHandle {
         let started = Instant::now();
         loop {
             if let Some(mut instance) = task.try_complete()? {
-                let blocks = instance
+                let mut blocks = instance
                     .take_blocks()
                     .ok_or_else(|| Error::Failed("new instance has no block endpoint".into()))?;
                 let geometry = blocks.geometry();
-                let latency = blocks.plugin_latency_frames();
+                let latency = blocks.adopt_latency();
                 return Ok(Plugin {
                     instance,
-                    blocks: Some(blocks),
+                    blocks: Mutex::new(Some(blocks)),
                     pending: VecDeque::new(),
                     input_channels: geometry.input_channels,
                     output_channels: geometry.output_channels,
@@ -212,7 +229,10 @@ pub(crate) struct PluginInfo {
 #[derive(Debug)]
 pub(crate) struct Plugin {
     instance: Instance,
-    blocks: Option<BlockEndpoint>,
+    // vsta_plugin_info permits concurrent shared queries. Serialize its latency
+    // adoption without changing that const-pointer contract. Control-only: the
+    // realtime endpoint leaves this mutex when take_blocks transfers ownership.
+    blocks: Mutex<Option<BlockEndpoint>>,
     pending: VecDeque<HostEvent>,
     input_channels: u32,
     output_channels: u32,
@@ -238,13 +258,17 @@ impl Plugin {
             sample_format: self.sample_format,
             latency: self
                 .blocks
-                .as_ref()
-                .map_or(self.latency, BlockEndpoint::plugin_latency_frames),
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .as_mut()
+                .map_or(self.latency, BlockEndpoint::adopt_latency),
         }
     }
 
     pub(crate) fn take_blocks(&mut self) -> Result<BlockEndpoint, Error> {
         self.blocks
+            .get_mut()
+            .unwrap_or_else(|error| error.into_inner())
             .take()
             .ok_or_else(|| Error::Failed("the block endpoint has already been taken".into()))
     }
@@ -258,6 +282,8 @@ impl Plugin {
         timeout: Duration,
     ) -> Result<(), Error> {
         self.blocks
+            .get_mut()
+            .unwrap_or_else(|error| error.into_inner())
             .as_mut()
             .ok_or(Error::RealtimeOwned)?
             .render(input, frames, tail, output, timeout)
@@ -273,6 +299,8 @@ impl Plugin {
         timeout: Duration,
     ) -> Result<(), Error> {
         self.blocks
+            .get_mut()
+            .unwrap_or_else(|error| error.into_inner())
             .as_mut()
             .ok_or(Error::RealtimeOwned)?
             .render_f64(input, frames, tail, output, timeout)

@@ -4,7 +4,12 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
-use vst_audio::{ControlEvent, EditorScaling, PluginFormat, PluginProcess, Started};
+use vst_audio::{
+    Configuration, ControlEvent, PluginDescriptor, PluginFormat, PluginProcess, Started,
+};
+
+#[path = "support/runtime_worker.rs"]
+mod runtime_worker;
 use vst_audio_protocol::{Action, HostWatch, Message, Received, StateHistory};
 use vst_audio_ring::{Publish, SlotReader, SlotWriter, Wait, sequence_at_least};
 
@@ -157,6 +162,60 @@ macro_rules! format_tests {
                 }
             }
 
+            // Measured by tools/runtime_tier_tests.py, which registers the tier's
+            // worker through VST_AUDIO_RUNTIME; the other runs have no such worker.
+            #[test]
+            #[ignore = "runtime tier measuring fixture required"]
+            fn runtime_tier_matrix_numeric_audio() {
+                const FRAMES: usize = 3 * 480;
+                if std::env::var_os("VST_AUDIO_RUNTIME").is_none() {
+                    return;
+                }
+                let (_, plugin) = paths();
+                let descriptor = PluginDescriptor::new(plugin, $format);
+                let configuration = Configuration {
+                    quantum: 480,
+                    offline: true,
+                    ..Configuration::default()
+                };
+                let mut instance = runtime_worker::host()
+                    .spawn(&descriptor, &configuration, None)
+                    .expect("start test plugin");
+                let mut blocks = instance.take_blocks().unwrap();
+                assert_eq!(blocks.plugin_latency_frames(), 64);
+                let mut input = vec![0.0; 2 * FRAMES];
+                for frame in 0..FRAMES {
+                    input[frame] = (frame as f32 * 0.17).sin() * 0.25;
+                    input[FRAMES + frame] = (frame as f32 * 0.23).cos() * 0.25;
+                }
+                let mut output = vec![0.0; 6 * FRAMES];
+                blocks
+                    .render(
+                        &input,
+                        FRAMES,
+                        0,
+                        &mut output,
+                        Duration::from_secs(5),
+                    )
+                    .unwrap();
+                for frame in 0..FRAMES {
+                    let left = input[frame];
+                    let right = input[FRAMES + frame];
+                    let expected = [
+                        left,
+                        right,
+                        0.5 * (left + right),
+                        0.5 * (left + right),
+                        0.5 * left,
+                        0.5 * right,
+                    ];
+                    for (channel, expected) in expected.into_iter().enumerate() {
+                        let actual = output[channel * FRAMES + frame];
+                        assert!((actual - expected).abs() < 1e-6);
+                    }
+                }
+            }
+
             #[test]
             #[ignore = "needs vst-audio-worker and the test plugin; run by the plughost CI job"]
             fn real_worker_sequences_cross_u32_boundary() {
@@ -185,6 +244,37 @@ macro_rules! format_tests {
                 );
             }
             #[test]
+            #[ignore = "native fixtures required"]
+            #[cfg(target_os = "android")]
+            fn editor_requests_are_explicitly_unsupported() {
+                let mut started = start(0);
+                let floating = started.control.open_editor().unwrap();
+                assert!(matches!(
+                    response(&mut started, floating),
+                    Message::RequestError { text, .. }
+                        if text == "plugin editors are not supported on Android"
+                ));
+                let embedded = started
+                    .control
+                    .open_editor_in(vst_audio::ParentWindow::X11 { window: 1 })
+                    .unwrap();
+                assert!(matches!(
+                    response(&mut started, embedded),
+                    Message::RequestError { text, .. }
+                        if text == "plugin editors are not supported on Android"
+                ));
+                let capture = started
+                    .control
+                    .editor_action(vst_audio::EditorAction::Capture)
+                    .unwrap();
+                assert!(matches!(
+                    response(&mut started, capture),
+                    Message::RequestError { text, .. }
+                        if text == "plugin editors are not supported on Android"
+                ));
+            }
+
+            #[test]
             #[ignore = "native fixtures and display required"]
             #[cfg(any(windows, target_os = "linux"))]
             fn editor_scaling_policies() {
@@ -199,15 +289,15 @@ macro_rules! format_tests {
                 };
                 for (scaling, resolved, scale, size) in [
                     (
-                        EditorScaling::Auto,
-                        EditorScaling::Plugin,
+                        vst_audio::EditorScaling::Auto,
+                        vst_audio::EditorScaling::Plugin,
                         plugin_scale,
                         plugin_size,
                     ),
-                    (EditorScaling::Off, EditorScaling::Off, 1.0, (320, 200)),
+                    (vst_audio::EditorScaling::Off, vst_audio::EditorScaling::Off, 1.0, (320, 200)),
                     (
-                        EditorScaling::Plugin,
-                        EditorScaling::Plugin,
+                        vst_audio::EditorScaling::Plugin,
+                        vst_audio::EditorScaling::Plugin,
                         plugin_scale,
                         plugin_size,
                     ),
@@ -247,12 +337,12 @@ macro_rules! format_tests {
                     #[cfg(windows)]
                     assert!(vst_audio_test_window::desktop::dpi_context(
                         started.control.pid(),
-                        if resolved == EditorScaling::Stretch { -5 } else { -4 },
+                        if resolved == vst_audio::EditorScaling::Stretch { -5 } else { -4 },
                     ));
                 }
                 let request = started
                     .control
-                    .open_editor_with(None, EditorScaling::Stretch)
+                    .open_editor_with(None, vst_audio::EditorScaling::Stretch)
                     .unwrap();
                 #[cfg(target_os = "linux")]
                 assert!(matches!(
@@ -270,14 +360,14 @@ macro_rules! format_tests {
                     let Message::EditorStatus(status) = response(&mut started, inspect) else {
                         panic!("missing stretch status")
                     };
-                    assert_eq!(status.scaling, EditorScaling::Stretch);
+                    assert_eq!(status.scaling, vst_audio::EditorScaling::Stretch);
                     assert!(vst_audio_test_window::desktop::dpi_context(
                         started.control.pid(),
                         -5,
                     ));
                     let request = started
                         .control
-                        .open_editor_with(None, EditorScaling::Auto)
+                        .open_editor_with(None, vst_audio::EditorScaling::Auto)
                         .unwrap();
                     assert_eq!(response(&mut started, request), Message::Ack);
                     assert!(vst_audio_test_window::desktop::dpi_context(
@@ -302,7 +392,7 @@ macro_rules! format_tests {
                     let Message::EditorStatus(status) = response(&mut started, inspect) else {
                         panic!("missing changed DPI status")
                     };
-                    assert_eq!(status.scaling, EditorScaling::Plugin);
+                    assert_eq!(status.scaling, vst_audio::EditorScaling::Plugin);
                     assert_eq!((status.scale, status.width, status.height), (2.0, 640, 400));
                     let capture = started
                         .control
@@ -326,7 +416,7 @@ macro_rules! format_tests {
                 let mut started = start(20);
                 let request = started
                     .control
-                    .open_editor_with(None, EditorScaling::Auto)
+                    .open_editor_with(None, vst_audio::EditorScaling::Auto)
                     .unwrap();
                 assert_eq!(response(&mut started, request), Message::Ack);
                 let inspect = started
@@ -336,7 +426,7 @@ macro_rules! format_tests {
                 let Message::EditorStatus(status) = response(&mut started, inspect) else {
                     panic!("missing editor status")
                 };
-                assert_eq!(status.scaling, EditorScaling::Plugin);
+                assert_eq!(status.scaling, vst_audio::EditorScaling::Plugin);
                 assert_eq!((status.scale, status.width, status.height), (2.0, 640, 400));
                 let capture = started
                     .control
@@ -356,13 +446,14 @@ macro_rules! format_tests {
 
             #[test]
             #[ignore = "native fixtures and display required"]
+            #[cfg(not(target_os = "android"))] // Android workers do not host plugin editors.
             fn missing_display_dpi_uses_one() {
                 #[cfg(target_os = "linux")]
                 let _dpi = vst_audio_test_window::ResourceManager::set(None);
                 let mut started = start(0);
                 let request = started
                     .control
-                    .open_editor_with(None, EditorScaling::Auto)
+                    .open_editor_with(None, vst_audio::EditorScaling::Auto)
                     .unwrap();
                 assert_eq!(response(&mut started, request), Message::Ack);
                 let inspect = started
@@ -376,6 +467,7 @@ macro_rules! format_tests {
             }
             #[test]
             #[ignore = "native fixtures and display required"]
+            #[cfg(not(target_os = "android"))] // Android workers do not host plugin editors.
             fn editor_round_trip() {
                 let mut started = start(0);
                 let request = started.control.open_editor().unwrap();
@@ -620,7 +712,10 @@ fn nonscaling_vst2_auto_resolves_off() {
             std::thread::sleep(Duration::from_millis(5));
         }
     };
-    for scaling in [EditorScaling::Auto, EditorScaling::Off] {
+    for scaling in [
+        vst_audio::EditorScaling::Auto,
+        vst_audio::EditorScaling::Off,
+    ] {
         let request = started.control.open_editor_with(None, scaling).unwrap();
         assert_eq!(wait(&mut started, request), Message::Ack);
         let inspect = started
@@ -632,10 +727,10 @@ fn nonscaling_vst2_auto_resolves_off() {
         };
         assert_eq!(
             status.scaling,
-            if cfg!(windows) && scaling == EditorScaling::Auto {
-                EditorScaling::Stretch
+            if cfg!(windows) && scaling == vst_audio::EditorScaling::Auto {
+                vst_audio::EditorScaling::Stretch
             } else {
-                EditorScaling::Off
+                vst_audio::EditorScaling::Off
             }
         );
         assert_eq!((status.scale, status.width, status.height), (1.0, 320, 200));
@@ -643,7 +738,7 @@ fn nonscaling_vst2_auto_resolves_off() {
     }
     let request = started
         .control
-        .open_editor_with(None, EditorScaling::Stretch)
+        .open_editor_with(None, vst_audio::EditorScaling::Stretch)
         .unwrap();
     #[cfg(windows)]
     {
@@ -655,7 +750,7 @@ fn nonscaling_vst2_auto_resolves_off() {
         let Message::EditorStatus(status) = wait(&mut started, inspect) else {
             panic!("missing stretch status")
         };
-        assert_eq!(status.scaling, EditorScaling::Stretch);
+        assert_eq!(status.scaling, vst_audio::EditorScaling::Stretch);
         assert_eq!((status.scale, status.width, status.height), (1.0, 320, 200));
     }
     #[cfg(not(windows))]

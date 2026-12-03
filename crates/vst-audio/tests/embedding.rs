@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg(not(target_os = "android"))] // Android workers do not host plugin editors.
 use std::{
     path::PathBuf,
     time::{Duration, Instant},

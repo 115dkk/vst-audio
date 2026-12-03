@@ -187,6 +187,25 @@ request IDs. Bulk state transfer must not starve lifecycle or watchdog traffic.
 Queued work and notifications have bounded storage and explicit overflow.
 The wire ABI never contains Rust object layout or process-local pointers.
 
+On Unix, a write to a dead worker never raises SIGPIPE in the host process,
+whatever SIGPIPE's process-wide disposition is. The library neither changes that
+disposition nor installs a handler, and leaves no SIGPIPE pending on a thread it
+does not own. Worker death is reported through the existing errors and events.
+All control frames, including startup, state restore and shutdown, are written by
+a library-owned thread that blocks SIGPIPE before its first write and keeps that
+mask until it exits. A thread-directed pending SIGPIPE dies with that thread.
+Failure to set the mask aborts the writer before it can write and is reported as
+a transport error. Caller-thread ring wakeups already use `MSG_NOSIGNAL`; the
+ring itself is shared memory. The host does not write to the worker's standard
+streams (stdin/stdout are `/dev/null`, stderr is inherited).
+
+The standalone C regression in `bindings/ffi/tests/sigpipe.c` resets SIGPIPE to
+SIG_DFL, hangs a fixture's control thread, fills its input queue, and observes a
+host thread blocked in `write(2)` through `/proc` before killing the worker. It
+checks continued ABI calls, unchanged disposition/mask and no pending SIGPIPE on
+the caller. The FFI test runner executes it on Linux/Android; its `/proc` process
+and syscall observation is not available on macOS.
+
 Realtime blocks use preallocated shared memory, sequence numbers, configuration
 generations and sample positions. The application creates the mapping, and on
 Linux seals its `memfd` so a worker holding the descriptor cannot resize it;
@@ -270,14 +289,21 @@ session isolation remain outside this policy; see the platform exceptions in
 
 Windows uses owned handles, jobs, mappings and native windows. Linux uses Unix
 IPC, mappings, process supervision and X11 initially, with Wayland negotiated
-separately. macOS uses native IPC, bundles, AppKit on the main thread and a
-packaged worker app. The same IPC state machine is used on all three.
+separately. Android tier 1 uses the Unix transport and bionic plugin binaries;
+plugin editors are unsupported and sandbox requests fail closed. macOS uses
+native IPC, bundles, AppKit on the main thread and a packaged worker app. The
+same IPC state machine is used on all four.
 
 The consumer packages a matching worker executable beside their application.
-Plugin headers select a registered architecture-specific worker when no native
-slice exists; fixed-width IPC permits cross-architecture execution where the OS
-supports it, and recovery keeps the selected worker path.
-Startup negotiates protocol/version, without requiring matching architectures.
+Plugin headers select a registered runtime- and architecture-specific worker
+command when no native slice exists. A command can start the worker through a
+dynamic loader or emulator, with prefix arguments and child-only environment
+changes; recovery retains the complete command. Fixed-width IPC permits
+cross-architecture execution where the launcher and OS support it. A launcher
+must `exec` the worker, or keep the inherited descriptors and process group for
+its whole lifetime, so death detection, deadlines and termination still supervise
+the worker. Startup negotiates protocol/version without requiring matching
+architectures.
 Cargo dependencies alone do not install executables. Development ad-hoc signing
 and production Developer ID signing/notarization are separate paths.
 

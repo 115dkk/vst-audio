@@ -180,6 +180,9 @@ pub fn seccomp_rules(policy: &SandboxPolicy) -> Vec<SeccompRule> {
 #[cfg(target_os = "linux")]
 #[path = "sandbox_linux.rs"]
 mod platform;
+#[cfg(target_os = "android")]
+#[path = "sandbox_android.rs"]
+mod platform;
 #[cfg(target_os = "macos")]
 #[path = "sandbox_macos.rs"]
 mod platform;
@@ -224,6 +227,18 @@ mod tests {
                 .any(|rule| rule.path == Path::new("/allowed") && rule.writable)
         );
     }
+    #[cfg(target_os = "android")]
+    #[test]
+    fn android_restrictions_fail_closed() {
+        let error =
+            apply_worker(&SandboxPolicy::default(), Path::new("/data/local/tmp")).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        assert_eq!(
+            error.to_string(),
+            "worker sandbox restrictions are not supported on Android"
+        );
+    }
+
     #[test]
     fn sbpl_escapes_paths_and_flags() {
         let policy = SandboxPolicy {

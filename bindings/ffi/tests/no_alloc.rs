@@ -54,6 +54,11 @@ fn realtime_process_f32_does_not_allocate() {
     );
     let input = [0.25f32; 2 * 128];
     let mut output = [0.0f32; 6 * 128];
+    let pause = if cfg!(target_os = "android") {
+        Duration::from_millis(1)
+    } else {
+        Duration::from_micros(100)
+    };
     for _ in 0..500 {
         // SAFETY: The endpoint and disjoint fixed-size buffers remain live.
         let _ = unsafe {
@@ -65,7 +70,7 @@ fn realtime_process_f32_does_not_allocate() {
                 output.len(),
             )
         };
-        thread::sleep(Duration::from_micros(100));
+        thread::sleep(pause);
     }
     let mut delivered = 0usize;
     let mut missed = 0usize;
@@ -86,7 +91,7 @@ fn realtime_process_f32_does_not_allocate() {
                 status => panic!("unexpected block status {status}"),
             }
             if index % 20 == 0 {
-                thread::sleep(Duration::from_micros(100));
+                thread::sleep(pause);
             }
         }
     });

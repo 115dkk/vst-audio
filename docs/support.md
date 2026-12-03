@@ -3,6 +3,42 @@
 Version 0.1.0 is published on crates.io. Distributor credentials are separate
 from this repository. Required CI executes the implementation on Windows x64, Linux x64/X11, macOS ARM64 and Intel.
 
+## Android tier 1
+
+**Implemented:** Android API 30 or newer uses the Unix transport over bionic and
+the Linux kernel facilities: sealed memfd mappings, pipes, process groups,
+signals and best-effort `SCHED_FIFO`. Refused realtime scheduling is reported
+once and processing continues at normal priority. Android VST2 plugins are
+single `.so` files. VST3 lookup tries
+`Contents/<aarch>-android/<name>.so` and then the VST SDK-compatible
+`Contents/<aarch>-linux/<name>.so`. Bounded ELF `PT_INTERP` and `DT_NEEDED`
+inspection classifies `ld-linux-*` and `libc.so.6` as glibc Linux plugins; a
+`-linux` directory containing a bionic binary remains native. Applications can
+register a runtime-and-architecture worker command with prefix arguments and
+child-only environment changes. Without a matching command, a glibc plugin is
+rejected with an error that says no glibc Linux worker is configured. Android
+plugin editors are explicitly unsupported. Requesting the optional
+worker sandbox fails closed because the desktop Linux Landlock/seccomp policy is
+not installed inside Android's application sandbox.
+
+**Tested:** aarch64 bionic execution was tested directly in Termux on an
+Android 17 device at SDK 37. This runs in Termux's targetSdk-28 application
+domain. The workspace unit tests, C ABI tests and the native VST2/VST3 offline,
+process, loading, latency, supervision, runtime, application, feature,
+long-callback, stress, scheduling and hardening suites ran against Android-built
+workers and fixtures. An APK targeting API 34 or newer, with the worker installed
+in `nativeLibraryDir`, has not been tested yet. The app's refusal of `SCHED_FIFO`
+was observed and the normal-priority continuation passed. `llvm-readelf -l`
+reported `0x4000` alignment for every `LOAD` segment in the worker, fixtures,
+C ABI library and test executables. Android x86_64 bundle lookup is implemented
+but has not been run natively.
+
+**Planned, not implemented:** bundled-glibc Linux worker payloads/loaders and
+Windows worker payloads/emulation are later tiers. The runtime-aware command
+registration and measuring harness are implemented, but do not make either
+foreign tier executable by themselves. Android editor hosting and an additional
+vst-audio sandbox mechanism are not planned for tier 1.
+
 | Area | Implementation and required evidence |
 |---|---|
 | VST2 / VST3 | Disposable scan, effects and instruments, state and native bundles; both formats execute numeric audio tests |
