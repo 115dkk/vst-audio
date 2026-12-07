@@ -8,9 +8,12 @@ Scanning also runs outside Python. No audio device is opened.
 
 ```sh
 pip install vst-audio
+# or
+conda install -c conda-forge vst-audio
 ```
 
-Requires Python 3.9 or newer and NumPy. Functional native wheels contain a
+Requires Python 3.9 or newer and NumPy; the conda-forge build needs Python 3.11
+or newer. Functional native wheels contain a
 worker for their platform; the earlier 0.0.1 package was a name reservation
 and does not host plugins. This implementation targets Windows, Linux and
 macOS. Native execution has currently been verified on Windows x64 only.
