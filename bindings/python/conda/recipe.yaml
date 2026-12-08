@@ -2,7 +2,7 @@ schema_version: 1
 
 context:
   # Keep this in sync with bindings/python/pyproject.toml.
-  version: "0.1.2"
+  version: "0.2.0"
 
 package:
   name: vst-audio
