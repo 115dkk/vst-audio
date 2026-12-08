@@ -3,6 +3,6 @@
        the test runners all read it from here. tools/binding_release.py reads it
        for the dotnet-v<version> release tag. -->
   <PropertyGroup>
-    <VstAudioVersion>0.2.0</VstAudioVersion>
+    <VstAudioVersion>0.3.0</VstAudioVersion>
   </PropertyGroup>
 </Project>
