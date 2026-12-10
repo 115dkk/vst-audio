@@ -21,6 +21,12 @@ workflow.
   type or a `BREAKING CHANGE:` footer makes the next release a minor bump, and
   anything else a patch. Cargo treats 0.x patch releases as compatible, so a
   pull request that breaks a public interface must carry the `!`.
+- A macOS job cancelled with "The job was not acquired by Runner of type
+  hosted" never ran, so it is not a code failure. `runner-retry.yml` re-runs
+  the failed jobs of such a run up to GitHub's limit of 50 re-runs; watch that
+  workflow instead of re-running by hand, since manual re-runs count toward the
+  limit. A new workflow with a macOS job must be added to its `workflows` list;
+  `tools/test_runner_retry.py` fails when one is missing.
 - Before committing run fmt, clippy and relevant tests; native platform checks
   that are unavailable locally must run in CI.
 - By the maintainer's standing approval (2026-12-08), an agent squash-merges
